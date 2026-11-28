@@ -3,6 +3,9 @@ const RESOLVERS = [
   (name) => [`https://dns.google/resolve?name=${name}&type=NS`, {}],
 ];
 
+const SEARCH_URL = 'https://api.vercel.com/v1/registrar/domains/search';
+const SEARCH_BATCH = 25;
+const SEARCH_CONCURRENCY = 8;
 const DNS_CONCURRENCY = 48;
 const RDAP_CONCURRENCY = 16;
 const RDAP_PER_HOST = 3;
@@ -23,7 +26,7 @@ function timeout(signal, ms) {
   return { signal: controller.signal, done: () => clearTimeout(timer) };
 }
 
-async function getJson(url, init, signal, ms) {
+async function request(url, init, signal, ms) {
   const t = timeout(signal, ms);
   try {
     const res = await fetch(url, { ...init, signal: t.signal, referrerPolicy: 'no-referrer' });
@@ -62,14 +65,71 @@ class Pool {
   }
 }
 
+class Batcher {
+  constructor(send) {
+    this.send = send;
+    this.pending = [];
+    this.timer = null;
+    this.pool = new Pool(SEARCH_CONCURRENCY);
+  }
+  get(domain) {
+    return new Promise((resolve, reject) => {
+      this.pending.push({ domain, resolve, reject });
+      if (this.pending.length >= SEARCH_BATCH) this.flush();
+      else this.timer ??= setTimeout(() => this.flush(), 0);
+    });
+  }
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    while (this.pending.length) {
+      const chunk = this.pending.splice(0, SEARCH_BATCH);
+      this.pool
+        .run(() => this.send(chunk.map((c) => c.domain)))
+        .then((found) => chunk.forEach((c) => c.resolve(found.get(c.domain) ?? null)))
+        .catch((e) => chunk.forEach((c) => c.reject(e)));
+    }
+  }
+}
+
 export class Checker {
-  constructor(rdapFor) {
+  constructor(rdapFor, checkable) {
     this.rdapFor = rdapFor;
+    this.checkable = checkable;
     this.cache = new Map();
     this.dnsPool = new Pool(DNS_CONCURRENCY);
     this.rdapPool = new Pool(RDAP_CONCURRENCY);
     this.hosts = new Map();
     this.turn = 0;
+    this.searchPausedUntil = 0;
+  }
+
+  canSearch(domain) {
+    return this.checkable.has(domain.slice(domain.indexOf('.') + 1)) && Date.now() > this.searchPausedUntil;
+  }
+
+  canConfirm(domain) {
+    return this.canSearch(domain) || this.rdapFor.has(domain.split('.').pop());
+  }
+
+  async search(domains, signal) {
+    if (signal?.aborted) throw new Error('aborted');
+    const body = new URLSearchParams();
+    for (const d of domains.length === 1 ? [domains[0], domains[0]] : domains) body.append('domains', d);
+    const { status, body: json } = await request(SEARCH_URL, { method: 'POST', body }, signal, 20000);
+    if (status === 429) this.searchPausedUntil = Date.now() + 30000;
+    if (!json?.results) throw new Error(`search ${status}`);
+    const found = new Map();
+    for (const r of json.results) {
+      const years = r.years || 1;
+      found.set(r.domain.toLowerCase(), {
+        available: r.available,
+        premium: !!r.premium,
+        price: r.available ? r.price / years : null,
+        renewal: r.available ? r.renewalPrice : null,
+      });
+    }
+    return found;
   }
 
   host(url) {
@@ -80,16 +140,12 @@ export class Checker {
     return this.hosts.get(name);
   }
 
-  rdapUrl(domain) {
-    return this.rdapFor.get(domain.split('.').pop()) ?? null;
-  }
-
   async dns(domain, signal) {
     let last = 'error';
     for (let attempt = 0; attempt < 2; attempt++) {
       const [url, init] = RESOLVERS[(this.turn++ + attempt) % RESOLVERS.length](domain);
       try {
-        const { body } = await getJson(url, init, signal, 5000);
+        const { body } = await request(url, init, signal, 5000);
         if (body) {
           last = readDns(body);
           if (last !== 'servfail' && last !== 'error') return last;
@@ -102,7 +158,7 @@ export class Checker {
   }
 
   async rdap(domain, signal, force = false) {
-    const base = this.rdapUrl(domain);
+    const base = this.rdapFor.get(domain.split('.').pop());
     if (!base) return null;
     const host = this.host(base);
     if (host.dead || (!force && host.used >= RDAP_BUDGET)) return null;
@@ -114,21 +170,21 @@ export class Checker {
           const wait = host.until - Date.now();
           if (wait > 0) await sleep(wait);
           try {
-            const { status } = await getJson(
+            const { status } = await request(
               `${base}domain/${domain}`,
               { headers: { accept: 'application/rdap+json, application/json' } },
               signal,
               8000,
             );
-            if (status === 200) return 'taken';
-            if (status === 404) return 'available';
+            if (status === 200) return 'registered';
+            if (status === 404) return 'unregistered';
             if (status === 429) {
               host.until = Date.now() + 2500 * (attempt + 1);
               if (++host.strikes >= 3) host.dead = true;
               continue;
             }
             return null;
-          } catch (e) {
+          } catch {
             if (signal?.aborted) return null;
             if (++host.strikes >= 3) host.dead = true;
             return null;
@@ -139,33 +195,54 @@ export class Checker {
     );
   }
 
-  async check(domain, signal, report, { verify = true, force = false } = {}) {
+  async check(domain, signal, report, { verify = true, force = false, batcher } = {}) {
     const cached = this.cache.get(domain);
-    if (!force && cached && Date.now() - cached.at < CACHE_MS && cached.final) {
-      report(cached.status, cached.via, true);
+    if (!force && cached && Date.now() - cached.at < CACHE_MS) {
+      report(cached.status, cached.offer, true);
       return;
     }
-    const dns = await this.dnsPool.run(() => this.dns(domain, signal));
-    if (signal?.aborted) return;
-    const guess = { taken: 'taken', free: 'likely', invalid: 'invalid', servfail: 'taken' }[dns] ?? 'unknown';
-    const canVerify = verify && dns !== 'taken' && dns !== 'invalid' && this.rdapUrl(domain);
-    report(guess, 'dns', !canVerify);
-    let status = guess;
-    let via = 'dns';
-    if (canVerify) {
-      const confirmed = await this.rdap(domain, signal, force);
-      if (signal?.aborted) return;
-      if (confirmed) {
-        status = confirmed;
-        via = 'rdap';
-      }
-      report(status, via, true);
+    const done = (status, offer = null) => {
+      this.cache.set(domain, { status, offer, at: Date.now() });
+      report(status, offer, true);
+    };
+
+    const searching = verify && this.canSearch(domain);
+    const offer = searching
+      ? (batcher ?? new Batcher((list) => this.search(list, signal))).get(domain).catch(() => undefined)
+      : null;
+
+    let dns;
+    try {
+      dns = await this.dnsPool.run(() => this.dns(domain, signal));
+    } catch {
+      return;
     }
-    this.cache.set(domain, { status, via, at: Date.now(), final: via === 'rdap' || status === 'taken' });
+    if (signal?.aborted) return;
+    if (dns === 'taken' || dns === 'invalid') return done(dns);
+
+    if (searching) {
+      const found = await offer;
+      if (signal?.aborted) return;
+      if (found?.available) return done(found.premium ? 'premium' : 'available', found);
+      if (found) {
+        const registry = await this.rdap(domain, signal, true);
+        return done(registry === 'unregistered' || (!registry && dns !== 'servfail') ? 'reserved' : 'taken');
+      }
+    }
+
+    const guess = { free: 'likely', servfail: 'taken' }[dns] ?? 'unknown';
+    if (!verify || !this.rdapFor.has(domain.split('.').pop())) return done(guess);
+    report(guess, null, false);
+    const registry = await this.rdap(domain, signal, force);
+    if (signal?.aborted) return;
+    if (registry === 'registered') return done('taken');
+    if (registry === 'unregistered') return done('likely');
+    report(guess, null, true);
   }
 
-  async run(domains, report, signal, options) {
+  async run(domains, report, signal, options = {}) {
     for (const host of this.hosts.values()) Object.assign(host, { used: 0, strikes: 0, dead: false });
-    await Promise.all(domains.map((d) => this.check(d, signal, (...a) => report(d, ...a), options)));
+    const batcher = new Batcher((list) => this.search(list, signal));
+    await Promise.all(domains.map((d) => this.check(d, signal, (...a) => report(d, ...a), { ...options, batcher })));
   }
 }

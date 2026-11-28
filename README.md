@@ -15,18 +15,23 @@ browser: no backend, no account, no tracking.
 - **Domain hacks** split each word on an extension it ends with:
   `richest` → `riche.st`, `clubbing` → `clubbi.ng` and `clubb.ing`, `lovinrip` → `lovin.rip`.
 - **Prices** for 1,100+ extensions: cheapest register, renewal, transfer and three-year cost,
-  compared across Porkbun, Dynadot and OVHcloud, in 11 currencies.
+  compared across Porkbun, Dynadot, Vercel and OVHcloud, in 11 currencies.
 - English and French interface.
 
 ## How availability is checked
 
-1. **DNS over HTTPS** (Cloudflare and Google). A name with nameservers is taken. Queries run in
-   parallel, so a full search answers in about a second.
-2. **RDAP**. Names that are missing from the DNS are confirmed with the registry's own RDAP
-   server, found through the [IANA bootstrap](https://data.iana.org/rdap/dns.json). Confirmed
-   names show as **Available**; names the registry could not confirm show as **Likely free**.
+1. **DNS over HTTPS** (Cloudflare and Google). A name with nameservers is taken.
+2. **Registrar check**. Every other name is looked up with
+   [Vercel's public registrar API](https://vercel.com/docs/rest-api/reference/endpoints/domains-registrar),
+   25 names per request. It tells apart names that can be bought (**Available**), names sold at
+   a registry premium price (**Premium**, with that price) and names the registry keeps for
+   itself (**Reserved**).
+3. **RDAP**. Extensions that registrar does not sell are checked with the registry's own RDAP
+   server, found through the [IANA bootstrap](https://data.iana.org/rdap/dns.json). An
+   unregistered name there shows as **Likely free**: it is not registered, but no registrar has
+   confirmed it is for sale.
 
-Premium and reserved names can still look free: the registrar has the final word.
+Everything runs in parallel, so a search over 30 extensions answers in about two seconds.
 
 ## Price data
 
@@ -36,6 +41,7 @@ Premium and reserved names can still look free: the registrar has the final word
 | --- | --- |
 | [Porkbun pricing API](https://porkbun.com/api/json/v3/documentation) | Porkbun prices (USD) |
 | [Dynadot price list](https://www.dynadot.com/domain/prices) | Dynadot prices (USD) |
+| [Vercel registrar API](https://vercel.com/docs/rest-api/reference/endpoints/domains-registrar) | Vercel prices (USD) and the extensions it can check |
 | [OVHcloud order catalog](https://eu.api.ovh.com/console/) | OVHcloud prices (EUR, excluding VAT) |
 | [IANA](https://data.iana.org/) | Extension list and RDAP servers |
 | [Frankfurter](https://frankfurter.dev/) | ECB exchange rates |
@@ -65,7 +71,7 @@ index.html
 assets/
   css/app.css
   js/app.js        views and routing
-  js/check.js      DNS and RDAP checker
+  js/check.js      DNS, registrar and RDAP checks
   js/domains.js    list parsing and domain hacks
   js/data.js       price data
   js/i18n.js       interface strings

@@ -63,6 +63,7 @@ export async function loadData(url = 'data/tlds.json') {
     rates: raw.rates,
     registrars,
     rdapFor,
+    checkable: new Set(raw.check || []),
     tlds,
     priced,
     get(name) {

@@ -196,8 +196,18 @@ function bindOptions(root, onChange) {
 
 /* Results */
 
-const FREE = new Set(['available', 'likely']);
-const ACTIVE = new Set(['checking']);
+const FREE = new Set(['available', 'premium', 'likely']);
+
+function offerOf(row) {
+  if (row.status === 'premium' && row.offer) {
+    const vercel = state.data.registrars.find((r) => r.id === 'vercel');
+    return {
+      register: { price: row.offer.price, registrar: vercel },
+      renew: row.offer.renewal === null ? null : { price: row.offer.renewal, registrar: vercel },
+    };
+  }
+  return { register: row.info?.register ?? null, renew: row.info?.renew ?? null };
+}
 
 class Results {
   constructor(root, filter = 'all') {
@@ -226,7 +236,7 @@ class Results {
           </div>
           <div class="res-tools">
             <div class="seg" role="group">
-              ${['all', 'free', 'taken']
+              ${['all', 'free', 'premium', 'taken']
                 .map((f) => `<button type="button" data-filter="${f}" class="${this.filter === f ? 'on' : ''}">${esc(t(`filter.${f}`))}</button>`)
                 .join('')}
             </div>
@@ -276,7 +286,7 @@ class Results {
   start(queries, capped) {
     this.rows = queries.map((q, i) => {
       const tld = q.hack ? q.tld : state.data.suffixOf(q.domain);
-      return { ...q, tld, order: i, status: 'checking', via: null, final: false, info: state.data.get(tld) };
+      return { ...q, tld, order: i, status: 'checking', offer: null, final: false, info: state.data.get(tld) };
     });
     this.byDomain = new Map(this.rows.map((r) => [r.domain, r]));
     this.done = 0;
@@ -288,11 +298,11 @@ class Results {
     this.render();
   }
 
-  update(domain, status, via, final) {
+  update(domain, status, offer, final) {
     const row = this.byDomain.get(domain);
     if (!row) return;
-    if (row.status === 'checking') this.done++;
-    Object.assign(row, { status, via, final });
+    if (row.status === 'checking' && status !== 'checking') this.done++;
+    Object.assign(row, { status, offer, final });
     this.schedule();
   }
 
@@ -312,14 +322,15 @@ class Results {
 
   matches(row) {
     if (this.priced && !row.info?.register) return false;
-    if (this.filter === 'free') return FREE.has(row.status);
+    if (this.filter === 'free') return row.status === 'available' || row.status === 'likely';
+    if (this.filter === 'premium') return row.status === 'premium';
     if (this.filter === 'taken') return row.status === 'taken';
     return true;
   }
 
   visible() {
     const rows = this.rows.filter((r) => this.matches(r));
-    const price = (r) => r.info?.register?.price ?? Infinity;
+    const price = (r) => offerOf(r).register?.price ?? Infinity;
     const sorters = {
       default: (a, b) => b.hack - a.hack || a.order - b.order,
       price: (a, b) => price(a) - price(b) || a.order - b.order,
@@ -335,8 +346,9 @@ class Results {
     if (!this.rows.length) return;
     if (this.pressing) return this.schedule();
     const total = this.rows.length;
-    const free = this.rows.filter((r) => FREE.has(r.status)).length;
-    const confirming = this.running && this.rows.some((r) => !r.final && !ACTIVE.has(r.status));
+    const free = this.rows.filter((r) => r.status === 'available' || r.status === 'likely').length;
+    const premium = this.rows.filter((r) => r.status === 'premium').length;
+    const confirming = this.running && this.rows.some((r) => !r.final && r.status !== 'checking');
     const pct = total ? Math.round((this.done / total) * 100) : 0;
 
     const bar = $('.bar', root);
@@ -346,6 +358,7 @@ class Results {
     $('.res-text', root).innerHTML = [
       esc(t('res.progress', { done: this.done.toLocaleString(), total: total.toLocaleString() })),
       `<strong>${esc(t('res.found', { n: free.toLocaleString() }))}</strong>`,
+      premium ? `<span class="gold">${esc(t('res.premium', { n: premium.toLocaleString() }))}</span>` : '',
       confirming ? `<span class="muted">${esc(t('res.verifying'))}</span>` : '',
     ]
       .filter(Boolean)
@@ -367,14 +380,14 @@ class Results {
     const info = r.info;
     const label = r.domain.slice(0, r.domain.length - r.tld.length - 1);
     const ext = info?.unicode ?? r.tld;
-    const reg = info?.register;
+    const { register: reg, renew } = offerOf(r);
     const free = FREE.has(r.status);
     const taken = r.status === 'taken';
-    const canVerify = r.status === 'likely' && r.final && state.data.rdapFor.has(r.tld.split('.').pop());
+    const canVerify = r.status === 'likely' && r.final && state.checker.canConfirm(r.domain);
 
     let action;
     if (taken) action = `<a class="btn ghost sm" href="https://${esc(r.domain)}" target="_blank" rel="noopener noreferrer">${esc(t('action.visit'))}</a>`;
-    else if (r.status === 'invalid' || r.status === 'checking') action = '';
+    else if (['invalid', 'checking', 'reserved'].includes(r.status)) action = '';
     else if (reg) action = `<a class="btn primary sm" href="${esc(buyUrl(reg.registrar, r.domain))}" target="_blank" rel="noopener">${esc(t('action.buy'))}</a>`;
     else action = `<a class="btn ghost sm" href="${esc(ianaUrl(r.tld))}" target="_blank" rel="noopener">${esc(t('action.registry'))}</a>`;
 
@@ -387,7 +400,7 @@ class Results {
           canVerify ? `<button type="button" class="link" data-verify="${esc(r.domain)}">${esc(t('action.verify'))}</button>` : ''
         }</td>
         <td class="num c-price${free ? '' : ' dim'}">${reg ? money(reg.price) : '—'}</td>
-        <td class="num hide-sm${free ? '' : ' dim'}">${info?.renew ? money(info.renew.price) : '—'}</td>
+        <td class="num hide-sm${free ? '' : ' dim'}">${renew ? money(renew.price) : '—'}</td>
         <td class="hide-sm c-reg">${reg ? esc(reg.registrar.name) : ''}</td>
         <td class="c-act">${action}</td>
       </tr>${open ? this.detailHtml(r) : ''}`;
@@ -431,6 +444,8 @@ class Results {
     if (verify) {
       const domain = verify.dataset.verify;
       verify.disabled = true;
+      this.update(domain, 'checking', null, false);
+      this.done--;
       state.checker.check(domain, null, (...a) => this.update(domain, ...a), { verify: true, force: true });
       return;
     }
@@ -445,7 +460,7 @@ class Results {
 
   async copy(button) {
     const text = this.visible()
-      .filter((r) => FREE.has(r.status))
+      .filter((r) => r.status === 'available' || r.status === 'likely')
       .map((r) => r.domain)
       .join('\n');
     try {
@@ -460,8 +475,8 @@ class Results {
     const cell = (v) => (v === null || v === undefined ? '' : (v * rate).toFixed(2));
     const lines = [['domain', 'status', 'register', 'renew', 'currency', 'registrar'].join(',')];
     for (const r of this.visible()) {
-      const reg = r.info?.register;
-      lines.push([r.domain, r.status, cell(reg?.price), cell(r.info?.renew?.price), state.currency, reg?.registrar.name ?? ''].join(','));
+      const { register: reg, renew } = offerOf(r);
+      lines.push([r.domain, r.status, cell(reg?.price), cell(renew?.price), state.currency, reg?.registrar.name ?? ''].join(','));
     }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
@@ -838,7 +853,7 @@ async function main() {
     $('#view').innerHTML = `<p class="notice">${esc(t('error.data'))}</p>`;
     return;
   }
-  state.checker = new Checker(state.data.rdapFor);
+  state.checker = new Checker(state.data.rdapFor, state.data.checkable);
   refreshMoney();
   shell();
 

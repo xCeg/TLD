@@ -768,6 +768,11 @@ textarea::placeholder,
   font-weight: 650;
 }
 
+.res-text .gold {
+  color: #f3c46b;
+  font-weight: 600;
+}
+
 .res-tools {
   display: flex;
   flex-wrap: wrap;
@@ -922,11 +927,13 @@ textarea::placeholder,
 }
 
 .row.s-taken .c-domain,
+.row.s-reserved .c-domain,
 .row.s-invalid .c-domain {
   color: var(--dim);
 }
 
-.row.s-taken .c-domain .ext {
+.row.s-taken .c-domain .ext,
+.row.s-reserved .c-domain .ext {
   color: var(--dim);
 }
 
@@ -993,7 +1000,14 @@ textarea::placeholder,
   border-color: rgba(67, 217, 154, 0.35);
 }
 
+.pill.s-premium {
+  color: #f3c46b;
+  border-color: rgba(243, 196, 107, 0.32);
+  background: rgba(243, 196, 107, 0.09);
+}
+
 .pill.s-taken,
+.pill.s-reserved,
 .pill.s-invalid {
   color: var(--dim);
   background: rgba(255, 255, 255, 0.025);
