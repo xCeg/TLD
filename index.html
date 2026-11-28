@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.tld — domain search and prices</title>
+  <meta name="description" content="Fast domain availability checker with bulk lists, domain hacks and the cheapest registrar price for every extension.">
+  <meta name="theme-color" content="#0b0607">
+  <meta property="og:title" content=".tld — domain search and prices">
+  <meta property="og:description" content="Fast domain availability checker with bulk lists, domain hacks and registrar price comparison.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="data/tlds.json" as="fetch" crossorigin>
+  <link rel="preconnect" href="https://cloudflare-dns.com" crossorigin>
+  <link rel="preconnect" href="https://dns.google" crossorigin>
+  <link rel="stylesheet" href="assets/css/app.css">
+  <script type="module" src="assets/js/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#/" aria-label=".tld home">
+        <span class="brand-dot"></span><span class="brand-name">tld</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/" data-route="search" data-i18n="nav.search">Search</a>
+        <a href="#/bulk" data-route="bulk" data-i18n="nav.bulk">Bulk check</a>
+        <a href="#/prices" data-route="prices" data-i18n="nav.prices">Prices</a>
+      </nav>
+      <div class="controls">
+        <label class="select">
+          <span class="sr-only">Currency</span>
+          <select id="currency"></select>
+        </label>
+        <button class="lang" id="lang" type="button" aria-label="Language">FR</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="view" class="wrap" tabindex="-1"></main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <p id="foot-prices"></p>
+      <p id="foot-how"></p>
+      <p><a href="https://github.com/xCeg/TLD" rel="noopener" id="foot-source">Source</a></p>
+    </div>
+  </footer>
+</body>
+</html>
