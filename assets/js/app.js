@@ -1,6 +1,6 @@
 import { loadData, sortTlds } from './data.js';
 import { Checker } from './check.js';
-import { parseList, buildQueries, normalizeDomain, normalizeWord } from './domains.js';
+import { parseList, buildQueries, normalizeDomain, normalizeWord, firstColumn } from './domains.js';
 import { t, setLang, lang } from './i18n.js';
 import { createDict, addWords, pick, tierOf, TIERS } from './words.js';
 
@@ -136,6 +136,7 @@ function stopRun() {
 
 function runChecks(results, queries) {
   stopRun();
+  state.checker.searchErrors = 0;
   const controller = new AbortController();
   state.run = controller;
   const list = queries.slice(0, MAX_DOMAINS);
@@ -150,6 +151,7 @@ function runChecks(results, queries) {
 
 async function runUntil(results, queries, goal) {
   stopRun();
+  state.checker.searchErrors = 0;
   const controller = new AbortController();
   state.run = controller;
   results.start([], false);
@@ -332,6 +334,19 @@ const IN_FILTER = {
   taken: (r) => r.status === 'taken' || r.status === 'reserved',
 };
 
+const REGISTRY_STATES = [
+  ['delete', /pending delete/],
+  ['redemption', /redemption/],
+  ['hold', /hold/],
+  ['renewed', /renew period/],
+  ['locked', /transfer prohibited/],
+];
+
+function registryState(status) {
+  const all = status.join(' ').toLowerCase();
+  return REGISTRY_STATES.find(([, re]) => re.test(all))?.[0] ?? 'active';
+}
+
 class Results {
   constructor(root, { filter = 'all', tools = false, words = false } = {}) {
     this.words = words;
@@ -373,6 +388,7 @@ class Results {
             <button type="button" class="btn ghost sm danger hidden" data-stop>${esc(t('res.stop'))}</button>
           </div>
         </div>
+        <p class="notice hidden" data-outage>${esc(t('res.outage'))}</p>
         <p class="notice hidden" data-capped>${esc(t('res.limit', { n: MAX_DOMAINS.toLocaleString() }))}</p>
         <div class="table-wrap">
           <table class="grid results-grid">
@@ -514,6 +530,7 @@ class Results {
     }
     $('[data-stop]', root).classList.toggle('hidden', !this.running);
     $('[data-capped]', root).classList.toggle('hidden', !this.capped);
+    $('[data-outage]', root).classList.toggle('hidden', !state.checker.searchErrors);
 
     const rows = this.visible();
     const shown = rows.slice(0, this.limit);
@@ -547,7 +564,8 @@ class Results {
     else if (reg) action = `<a class="btn ${r.status === 'unverified' ? 'ghost' : 'primary'} sm" href="${esc(buyUrl(reg.registrar, r.domain))}" target="_blank" rel="noopener">${esc(t('action.buy'))}</a>`;
     else action = `<a class="btn ghost sm" href="${esc(ianaUrl(r.tld))}" target="_blank" rel="noopener">${esc(t('action.registry'))}</a>`;
 
-    const expandable = free && info?.prices.length;
+    const lookup = (taken || r.status === 'reserved') && state.data.rdapFor.has(r.tld.split('.').pop());
+    const expandable = (free && info?.prices.length) || lookup;
     const open = expandable && this.open.has(r.domain);
     const tip = r.status === 'checking' ? '' : ` title="${esc(t(`tip.${r.status}`))}"`;
     return `
@@ -564,6 +582,7 @@ class Results {
   }
 
   detailHtml(r) {
+    if (!FREE.has(r.status)) return this.registryHtml(r);
     const cheapest = r.info.register?.registrar.id;
     const items = r.info.prices
       .map(
@@ -579,6 +598,36 @@ class Results {
       )
       .join('');
     return `<tr class="detail"><td colspan="6"><div class="offers">${items}</div></td></tr>`;
+  }
+
+  registryHtml(r) {
+    const d = r.registry;
+    let body;
+    if (!d || d.loading) body = `<p class="muted">${esc(t('info.loading'))}</p>`;
+    else if (d.missing) body = `<p class="muted">${esc(t('info.none'))}</p>`;
+    else {
+      const date = (iso) => (iso ? new Date(iso).toLocaleDateString(lang(), { dateStyle: 'medium' }) : '—');
+      const days = d.expires ? Math.ceil((new Date(d.expires) - Date.now()) / 86400000) : null;
+      const dropping = d.status.some((x) => /pending delete|redemption/i.test(x));
+      const facts = [
+        [t('info.registrar'), d.registrar ?? '—'],
+        [t('info.created'), date(d.created)],
+        [t('info.expires'), date(d.expires)],
+        [t('info.status'), t(`state.${registryState(d.status)}`)],
+      ];
+      body = `
+        <dl class="facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+        ${dropping ? `<p class="hint drop">${esc(t('info.drop'))}</p>` : days !== null && days >= 0 && days <= 45 ? `<p class="hint">${esc(t('info.soon', { n: days }))}</p>` : ''}`;
+    }
+    return `<tr class="detail"><td colspan="6"><div class="registry">${body}</div></td></tr>`;
+  }
+
+  async lookup(row) {
+    if (row.registry) return;
+    row.registry = { loading: true };
+    this.schedule();
+    row.registry = (await state.checker.details(row.domain)) ?? { missing: true };
+    this.schedule();
   }
 
   click(e) {
@@ -604,6 +653,8 @@ class Results {
     if (row) {
       const d = row.dataset.domain;
       this.open.has(d) ? this.open.delete(d) : this.open.add(d);
+      const data = this.byDomain.get(d);
+      if (this.open.has(d) && data && !FREE.has(data.status)) this.lookup(data);
       this.render();
     }
   }
@@ -773,7 +824,8 @@ function bulkView(_, __, keep) {
 
   const load = async (file) => {
     if (!file) return;
-    const text = await file.text();
+    const raw = await file.text();
+    const text = /\.(csv|tsv)$/i.test(file.name) ? firstColumn(raw) : raw;
     area.value = area.value.trim() ? `${area.value.trim()}\n${text}` : text;
     area.dispatchEvent(new Event('input'));
   };
@@ -879,7 +931,10 @@ async function wordsView(_, __, keep) {
   };
 
   const recount = () => {
-    picked = pick(state.words, { ...state.wordOptions, count: MAX_DOMAINS });
+    const tlds = state.wordOptions.tlds.length
+      ? state.wordOptions.tlds
+      : [...state.words.tlds].filter((x) => state.data.checkable.has(x));
+    picked = pick(state.words, { ...state.wordOptions, tlds, count: MAX_DOMAINS });
     $('[data-summary]', view).textContent = picked.words
       ? t('words.summary', { words: picked.words.toLocaleString(), domains: picked.domains.toLocaleString() })
       : t('words.none');

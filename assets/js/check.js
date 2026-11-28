@@ -10,7 +10,9 @@ const DNS_CONCURRENCY = 48;
 const RDAP_CONCURRENCY = 16;
 const RDAP_PER_HOST = 6;
 const RDAP_BUDGET = 80;
-const CACHE_MS = 10 * 60 * 1000;
+const CACHE_MS = 30 * 60 * 1000;
+const STORE_KEY = 'tld.results';
+const STORE_MAX = 6000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -96,11 +98,13 @@ export class Checker {
   constructor(rdapFor, checkable) {
     this.rdapFor = rdapFor;
     this.checkable = checkable;
-    this.cache = new Map();
+    this.cache = this.restore();
+    this.saveTimer = null;
     this.dnsPool = new Pool(DNS_CONCURRENCY);
     this.rdapPool = new Pool(RDAP_CONCURRENCY);
     this.hosts = new Map();
     this.turn = 0;
+    this.searchErrors = 0;
   }
 
   canSearch(domain) {
@@ -131,6 +135,7 @@ export class Checker {
       return found;
     }
     if (found.size) return found;
+    this.searchErrors++;
     throw new Error('search failed');
   }
 
@@ -143,6 +148,44 @@ export class Checker {
         price: r.available ? r.price / years : null,
         renewal: r.available ? r.renewalPrice : null,
       });
+    }
+  }
+
+  restore() {
+    try {
+      const now = Date.now();
+      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+      return new Map(saved.filter((e) => now - e[3] < CACHE_MS).map(([d, status, offer, at]) => [d, { status, offer, at }]));
+    } catch {
+      return new Map();
+    }
+  }
+
+  remember(domain, status, offer) {
+    if (status === 'unknown') return;
+    this.cache.delete(domain);
+    this.cache.set(domain, { status, offer, at: Date.now() });
+    this.saveTimer ??= setTimeout(() => {
+      this.saveTimer = null;
+      try {
+        const entries = [...this.cache].slice(-STORE_MAX).map(([d, v]) => [d, v.status, v.offer, v.at]);
+        localStorage.setItem(STORE_KEY, JSON.stringify(entries));
+      } catch {}
+    }, 1500);
+  }
+
+  async details(domain) {
+    const base = this.rdapFor.get(domain.split('.').pop());
+    if (!base) return null;
+    try {
+      const { body } = await request(`${base}domain/${domain}`, { headers: { accept: 'application/rdap+json, application/json' } }, null, 10000);
+      if (!body || body.errorCode) return null;
+      const event = (name) => body.events?.find((e) => e.eventAction === name)?.eventDate ?? null;
+      const registrar = body.entities?.find((e) => e.roles?.includes('registrar'));
+      const name = registrar?.vcardArray?.[1]?.find((f) => f[0] === 'fn')?.[3] ?? null;
+      return { registrar: name, created: event('registration'), expires: event('expiration'), status: body.status ?? [] };
+    } catch {
+      return null;
     }
   }
 
@@ -216,7 +259,7 @@ export class Checker {
       return;
     }
     const done = (status, offer = null) => {
-      this.cache.set(domain, { status, offer, at: Date.now() });
+      this.remember(domain, status, offer);
       report(status, offer, true);
     };
 

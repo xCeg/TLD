@@ -12,8 +12,11 @@ browser: no backend, no account, no tracking.
 - **Search** a name across popular extensions, your own list, or a filtered selection: length
   (two letters, three letters…), generic or country code, maximum price, how many (30 to all)
   and order (most popular or cheapest first).
-- **Bulk check** a list of words or full domains. Paste it or import a `.txt` / `.csv` file, then
-  filter, sort, copy the free names or export everything as CSV.
+- **Bulk check** a list of words or full domains. Paste it or import a `.txt` / `.csv` file (only
+  the first column is read, so an export can be imported back), then filter, sort, copy the free
+  names or export everything as CSV.
+- **Registry details**: open a taken name to see its registrar, creation and expiry dates and
+  whether it is being deleted, straight from the registry.
 - **Split words** also tries each word cut on an extension it ends with:
   `richest` → `riche.st`, `clubbing` → `clubbi.ng` and `clubb.ing`, `lovinrip` → `lovin.rip`.
 - **Words** goes through a dictionary of 300,000 English words, from everyday ones to recent
@@ -41,6 +44,7 @@ registrar does not sell (.de, .fr, .ng…) an unused name stays **Unconfirmed**:
 in a browser can tell whether it is reserved.
 
 Everything runs in parallel, so a search over 30 extensions answers in about two seconds.
+Answers are kept in the browser for 30 minutes, so the same search again is instant.
 
 ## Price data
 

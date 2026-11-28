@@ -37,6 +37,17 @@ export function normalizeDomain(raw) {
   return ascii.split('.').every(validLabel) && ascii.length <= 253 ? ascii : null;
 }
 
+const HEADER = /^(domains?|words?|names?|keywords?)$/i;
+
+export function firstColumn(text) {
+  const cells = text
+    .split(/\r?\n/)
+    .map((line) => line.split(/[,;\t]/)[0].trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+  if (cells.length && HEADER.test(cells[0])) cells.shift();
+  return cells.join('\n');
+}
+
 export function parseList(text) {
   const seen = new Set();
   const out = [];
