@@ -30,8 +30,8 @@ async function request(url, init, signal, ms) {
   const t = timeout(signal, ms);
   try {
     const res = await fetch(url, { ...init, signal: t.signal, referrerPolicy: 'no-referrer' });
-    const body = res.ok ? await res.json() : null;
-    return { status: res.status, body };
+    const body = await res.json().catch(() => null);
+    return { status: res.status, body: res.ok || res.status === 400 ? body : null };
   } finally {
     t.done();
   }
@@ -101,11 +101,10 @@ export class Checker {
     this.rdapPool = new Pool(RDAP_CONCURRENCY);
     this.hosts = new Map();
     this.turn = 0;
-    this.searchPausedUntil = 0;
   }
 
   canSearch(domain) {
-    return this.checkable.has(domain.slice(domain.indexOf('.') + 1)) && Date.now() > this.searchPausedUntil;
+    return this.checkable.has(domain.slice(domain.indexOf('.') + 1));
   }
 
   canConfirm(domain) {
@@ -113,14 +112,34 @@ export class Checker {
   }
 
   async search(domains, signal) {
-    if (signal?.aborted) throw new Error('aborted');
-    const body = new URLSearchParams();
-    for (const d of domains.length === 1 ? [domains[0], domains[0]] : domains) body.append('domains', d);
-    const { status, body: json } = await request(SEARCH_URL, { method: 'POST', body }, signal, 20000);
-    if (status === 429) this.searchPausedUntil = Date.now() + 30000;
-    if (!json?.results) throw new Error(`search ${status}`);
     const found = new Map();
-    for (const r of json.results) {
+    let list = domains;
+    for (let attempt = 0; attempt < 3 && list.length; attempt++) {
+      if (signal?.aborted) throw new Error('aborted');
+      const body = new URLSearchParams();
+      for (const d of list.length === 1 ? [list[0], list[0]] : list) body.append('domains', d);
+      const { status, body: json } = await request(SEARCH_URL, { method: 'POST', body }, signal, 20000);
+      if (status === 429) {
+        await sleep(2000 * (attempt + 1));
+        continue;
+      }
+      if (status === 400 && json?.issues) {
+        const bad = new Set(json.issues.map((i) => i.path?.[1]).filter((i) => Number.isInteger(i)));
+        if (!bad.size) break;
+        for (const i of bad) found.set(list[i], { rejected: true });
+        list = list.filter((_, i) => !bad.has(i));
+        continue;
+      }
+      if (!json?.results) break;
+      this.read(json.results, found);
+      return found;
+    }
+    if (found.size) return found;
+    throw new Error('search failed');
+  }
+
+  read(results, found) {
+    for (const r of results) {
       const years = r.years || 1;
       found.set(r.domain.toLowerCase(), {
         available: r.available,
@@ -129,7 +148,6 @@ export class Checker {
         renewal: r.available ? r.renewalPrice : null,
       });
     }
-    return found;
   }
 
   host(url) {
@@ -220,10 +238,13 @@ export class Checker {
     if (signal?.aborted) return;
     if (dns === 'taken' || dns === 'invalid') return done(dns);
 
+    let unsure = false;
     if (searching) {
       const found = await offer;
       if (signal?.aborted) return;
+      if (found?.rejected) return done('reserved');
       if (found?.available) return done(found.premium ? 'premium' : 'available', found);
+      unsure = !found;
       if (found) {
         const registry = await this.rdap(domain, signal, true);
         return done(registry === 'unregistered' || (!registry && dns !== 'servfail') ? 'reserved' : 'taken');
@@ -235,7 +256,7 @@ export class Checker {
     const registry = await this.rdap(domain, signal, force);
     if (signal?.aborted) return;
     if (registry === 'registered') return done('taken');
-    if (registry === 'unregistered') return done('likely');
+    if (registry === 'unregistered') return done(unsure ? 'unverified' : 'likely');
     report(guess, null, true);
   }
 
