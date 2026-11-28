@@ -2,6 +2,7 @@ import { loadData, sortTlds } from './data.js';
 import { Checker } from './check.js';
 import { parseList, buildQueries, normalizeDomain, normalizeWord } from './domains.js';
 import { t, setLang, lang } from './i18n.js';
+import { createDict, addWords, pick, tierOf, TIERS } from './words.js';
 
 const MAX_DOMAINS = 25000;
 const PAGE = 150;
@@ -45,6 +46,9 @@ function guessCurrency() {
 
 const FILTER_DEFAULTS = { length: 'any', kind: 'all', max: 0, count: 50, order: 'popular' };
 const PRICE_STEPS = [5, 10, 20, 50];
+const WORD_GOALS = [10, 25, 50, 100, 250];
+const WORD_BATCH = 200;
+const WORD_DEFAULTS = { tlds: [], min: 4, max: 10, tiers: ['popular', 'common'], goal: 25 };
 const COUNTS = [30, 50, 100, 250, 0];
 const savedSet = store.get('set', 'popular');
 
@@ -63,6 +67,8 @@ const state = {
     hacks: store.get('hacks', true),
   },
   bulk: store.get('bulk', ''),
+  words: null,
+  wordOptions: { ...WORD_DEFAULTS, ...store.get('words', {}) },
   run: null,
   results: null,
   pricesSort: { key: 'popular', dir: 'asc' },
@@ -137,8 +143,33 @@ function runChecks(results, queries) {
     .run(list.map((q) => q.domain), (domain, ...rest) => results.update(domain, ...rest), controller.signal)
     .finally(() => {
       if (state.run === controller) state.run = null;
-      results.finish();
+      results.finish(controller.signal.aborted);
     });
+}
+
+async function runUntil(results, queries, goal) {
+  stopRun();
+  const controller = new AbortController();
+  state.run = controller;
+  results.start([], false);
+  const running = new Set();
+  let offset = 0;
+  while (!controller.signal.aborted && results.freeCount() < goal && (offset < queries.length || running.size)) {
+    if (offset < queries.length && running.size < 2) {
+      const batch = queries.slice(offset, offset + WORD_BATCH);
+      offset += batch.length;
+      results.add(batch);
+      const job = state.checker
+        .run(batch.map((q) => q.domain), (domain, ...rest) => results.update(domain, ...rest), controller.signal)
+        .finally(() => running.delete(job));
+      running.add(job);
+      continue;
+    }
+    await Promise.race(running);
+  }
+  controller.abort();
+  if (state.run === controller) state.run = null;
+  results.finish(true);
 }
 
 /* Options */
@@ -291,6 +322,7 @@ function offerOf(row) {
 }
 
 const FILTERS = ['all', 'free', 'premium', 'taken'];
+const WORD_RANK = { available: 0, likely: 1, premium: 2, unverified: 3, checking: 4, unknown: 5, reserved: 6, taken: 7 };
 const IN_FILTER = {
   all: () => true,
   free: (r) => r.status === 'available' || r.status === 'likely',
@@ -299,7 +331,8 @@ const IN_FILTER = {
 };
 
 class Results {
-  constructor(root, { filter = 'all', tools = false } = {}) {
+  constructor(root, { filter = 'all', tools = false, words = false } = {}) {
+    this.words = words;
     this.rows = [];
     this.byDomain = new Map();
     this.filter = filter;
@@ -379,11 +412,9 @@ class Results {
   }
 
   start(queries, capped) {
-    this.rows = queries.map((q, i) => {
-      const tld = q.hack ? q.tld : state.data.suffixOf(q.domain);
-      return { ...q, tld, order: i, status: 'checking', offer: null, final: false, info: state.data.get(tld) };
-    });
-    this.byDomain = new Map(this.rows.map((r) => [r.domain, r]));
+    this.rows = [];
+    this.byDomain = new Map();
+    this.add(queries);
     this.done = 0;
     this.limit = PAGE;
     this.open.clear();
@@ -391,6 +422,22 @@ class Results {
     this.capped = capped;
     this.root.hidden = false;
     this.render();
+  }
+
+  add(queries) {
+    for (const q of queries) {
+      if (this.byDomain.has(q.domain)) continue;
+      const tld = q.hack ? q.tld : state.data.suffixOf(q.domain);
+      const row = { ...q, tld, order: this.rows.length, status: 'checking', offer: null, final: false, info: state.data.get(tld) };
+      this.rows.push(row);
+      this.byDomain.set(row.domain, row);
+    }
+    this.root.hidden = !this.rows.length;
+    this.schedule();
+  }
+
+  freeCount() {
+    return this.rows.filter(IN_FILTER.free).length;
   }
 
   update(domain, status, offer, final) {
@@ -401,8 +448,13 @@ class Results {
     this.schedule();
   }
 
-  finish() {
+  finish(stopped = false) {
     this.running = false;
+    if (stopped) {
+      this.rows = this.rows.filter((r) => r.status !== 'checking');
+      this.byDomain = new Map(this.rows.map((r) => [r.domain, r]));
+      this.done = this.rows.length;
+    }
     this.schedule();
   }
 
@@ -427,7 +479,11 @@ class Results {
       name: (a, b) => (a.domain < b.domain ? -sign : sign),
       price: (a, b) => (price(a) - price(b) || 0) * sign || a.order - b.order,
     };
-    return rows.sort(sorters[this.sort] ?? ((a, b) => b.hack - a.hack || a.order - b.order));
+    const rank = (r) => WORD_RANK[r.status] ?? 9;
+    const natural = this.words
+      ? (a, b) => a.word.length - b.word.length || rank(a) - rank(b) || b.score - a.score || a.order - b.order
+      : (a, b) => b.hack - a.hack || a.order - b.order;
+    return rows.sort(sorters[this.sort] ?? natural);
   }
 
   render() {
@@ -459,7 +515,16 @@ class Results {
 
     const rows = this.visible();
     const shown = rows.slice(0, this.limit);
-    $('tbody', root).innerHTML = shown.map((r) => this.rowHtml(r)).join('');
+    const grouped = this.words && !this.sort;
+    let length = 0;
+    $('tbody', root).innerHTML = shown
+      .map((r) => {
+        const row = this.rowHtml(r);
+        if (!grouped || r.word.length === length) return row;
+        length = r.word.length;
+        return `<tr class="group"><td colspan="6">${esc(t('words.letters', { n: length }))}</td></tr>${row}`;
+      })
+      .join('');
     $('.empty', root).classList.toggle('hidden', shown.length > 0);
     const more = $('[data-more]', root);
     const left = rows.length - shown.length;
@@ -486,7 +551,9 @@ class Results {
     const tip = r.status === 'checking' ? '' : ` title="${esc(t(`tip.${r.status}`))}"`;
     return `
       <tr class="row s-${r.status}${open ? ' open' : ''}${expandable ? ' expandable' : ''}" data-domain="${esc(r.domain)}">
-        <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span></td>
+        <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span>${
+          this.words ? `<span class="pop p-${tierOf(r.score)}">${esc(t(`tier.${tierOf(r.score)}`))}</span>` : ''
+        }</td>
         <td class="c-status"><span class="pill s-${r.status}"${tip}>${esc(t(`status.${r.status}`))}</span>${
           canVerify ? `<button type="button" class="link" data-verify="${esc(r.domain)}">${esc(t('action.verify'))}</button>` : ''
         }</td>
@@ -566,10 +633,12 @@ class Results {
   export() {
     const rate = state.data.rates[state.currency];
     const cell = (v) => (v === null || v === undefined ? '' : (v * rate).toFixed(2));
-    const lines = [['domain', 'status', 'register', 'renew', 'currency', 'registrar'].join(',')];
+    const extra = this.words ? ['word', 'popularity'] : [];
+    const lines = [['domain', 'status', 'register', 'renew', 'currency', 'registrar', ...extra].join(',')];
     for (const r of this.visible()) {
       const { register: reg, renew } = offerOf(r);
-      lines.push([r.domain, r.status, cell(reg?.price), cell(renew?.price), state.currency, reg?.registrar.name ?? ''].join(','));
+      const more = this.words ? [r.word, tierOf(r.score)] : [];
+      lines.push([r.domain, r.status, cell(reg?.price), cell(renew?.price), state.currency, reg?.registrar.name ?? '', ...more].join(','));
     }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
@@ -748,6 +817,139 @@ function bulkView(_, __, keep) {
   recount();
 }
 
+const WORD_FILES = { main: 'data/words.txt', niche: 'data/words-niche.txt' };
+
+async function wordsReady(tiers) {
+  state.words ??= createDict(state.data.hackable);
+  await addWords(state.words, WORD_FILES.main);
+  if (tiers.includes('niche')) await addWords(state.words, WORD_FILES.niche);
+  return state.words;
+}
+
+async function wordsView(_, __, keep) {
+  const view = $('#view');
+  view.innerHTML = `
+    <section class="page-head">
+      <h1>${esc(t('words.title'))}</h1>
+      <p class="lead" data-lead>${esc(t('words.loading'))}</p>
+    </section>
+    <section class="card words-card" data-panel></section>
+    <section id="results" hidden></section>`;
+  const results = resultsIn($('#results', view), keep, { filter: 'free', tools: true, words: true });
+  const panel = $('[data-panel]', view);
+  const o = state.wordOptions;
+  const save = () => store.set('words', state.wordOptions);
+  const lengths = Array.from({ length: 14 }, (_, i) => i + 3);
+  const select = (key) => `
+    <label class="select sm"><select data-w="${key}" aria-label="${esc(t('words.length'))}">${lengths
+      .map((n) => `<option value="${n}"${o[key] === n ? ' selected' : ''}>${n}</option>`)
+      .join('')}</select></label>`;
+  const chip = (attr, value, on, text, extra = '') =>
+    `<button type="button" class="chip sm${on ? ' on' : ''}" ${attr}="${value}" aria-pressed="${on}">${esc(text)}${extra}</button>`;
+  let picked = null;
+
+  const draw = () => {
+    const dict = state.words;
+    $('[data-lead]', view).textContent = t('words.sub', { n: dict.total.toLocaleString() });
+    panel.innerHTML = `
+      <div class="f-row">
+        <span class="f-label">${esc(t('words.ext'))}</span>
+        <div class="f-choices" data-tlds>
+          ${chip('data-tld', '', !o.tlds.length, t('words.anyExt'))}
+          ${dict.productive
+            .slice(0, 16)
+            .map((p) => chip('data-tld', p.tld, o.tlds.includes(p.tld), `.${p.tld}`, `<small>${p.count.toLocaleString()}</small>`))
+            .join('')}
+        </div>
+      </div>
+      <div class="f-row">
+        <span class="f-label">${esc(t('words.length'))}</span>
+        <div class="f-choices range">${select('min')}<span>${esc(t('words.to'))}</span>${select('max')}<span>${esc(t('words.lettersShort'))}</span></div>
+      </div>
+      <div class="f-row">
+        <span class="f-label">${esc(t('words.pop'))}</span>
+        <div class="f-choices" data-tiers>${TIERS.map((x) => chip('data-tier', x.id, o.tiers.includes(x.id), t(`tier.${x.id}`))).join('')}</div>
+      </div>
+      <div class="f-row">
+        <span class="f-label">${esc(t('words.goal'))}</span>
+        <div class="f-choices range">${WORD_GOALS.map((n) => chip('data-goal', n, o.goal === n, n.toLocaleString())).join('')}<span>${esc(t('words.goalUnit'))}</span></div>
+      </div>
+      <div class="bulk-row">
+        <span class="count muted" data-summary></span>
+        <span class="grow"></span>
+        <button type="button" class="btn primary" data-run>${esc(t('words.run'))}</button>
+      </div>
+      <p class="source">${esc(t('words.source'))}</p>`;
+    recount();
+  };
+
+  const recount = () => {
+    picked = pick(state.words, { ...state.wordOptions, count: MAX_DOMAINS });
+    $('[data-summary]', view).textContent = picked.words
+      ? t('words.summary', { words: picked.words.toLocaleString(), domains: picked.domains.toLocaleString() })
+      : t('words.none');
+    $('[data-run]', view).disabled = !picked.queries.length;
+  };
+
+  const toggle = (list, value) => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);
+
+  panel.addEventListener('click', async (e) => {
+    const tld = e.target.closest('[data-tld]');
+    const tier = e.target.closest('[data-tier]');
+    const goal = e.target.closest('[data-goal]');
+    if (tld) {
+      state.wordOptions.tlds = tld.dataset.tld ? toggle(state.wordOptions.tlds, tld.dataset.tld) : [];
+      for (const c of panel.querySelectorAll('[data-tld]')) {
+        const on = c.dataset.tld ? state.wordOptions.tlds.includes(c.dataset.tld) : !state.wordOptions.tlds.length;
+        c.classList.toggle('on', on);
+        c.setAttribute('aria-pressed', on);
+      }
+    } else if (tier) {
+      const next = toggle(state.wordOptions.tiers, tier.dataset.tier);
+      if (!next.length) return;
+      state.wordOptions.tiers = next;
+      save();
+      if (next.includes('niche') && !state.words.loaded.has(WORD_FILES.niche)) {
+        $('[data-summary]', view).textContent = t('words.loading');
+        await wordsReady(next);
+        if (view.isConnected) draw();
+        return;
+      }
+      tier.classList.toggle('on');
+      tier.setAttribute('aria-pressed', tier.classList.contains('on'));
+    } else if (goal) {
+      state.wordOptions.goal = Number(goal.dataset.goal);
+      for (const c of panel.querySelectorAll('[data-goal]')) c.classList.toggle('on', c === goal);
+    } else if (e.target.closest('[data-run]') && picked?.queries.length) {
+      runUntil(results, picked.queries, state.wordOptions.goal);
+      revealOnPhone(results.root);
+      return;
+    } else return;
+    save();
+    recount();
+  });
+  panel.addEventListener('change', (e) => {
+    const key = e.target.dataset.w;
+    if (!key) return;
+    const value = Number(e.target.value);
+    state.wordOptions[key] = value;
+    if (key === 'min' && state.wordOptions.max < value) state.wordOptions.max = value;
+    if (key === 'max' && state.wordOptions.min > value) state.wordOptions.min = value;
+    $('[data-w="min"]', panel).value = state.wordOptions.min;
+    $('[data-w="max"]', panel).value = state.wordOptions.max;
+    save();
+    recount();
+  });
+
+  try {
+    await wordsReady(o.tiers);
+  } catch {
+    $('[data-lead]', view).textContent = t('error.data');
+    return;
+  }
+  if (view.isConnected && $('[data-panel]', view) === panel) draw();
+}
+
 function priceCell(best) {
   if (!best) return '<td class="num dim">—</td>';
   return `<td class="num">${money(best.price)}<small>${esc(best.registrar.name)}</small></td>`;
@@ -913,7 +1115,7 @@ function tldView(name, _, keep) {
 
 /* Shell */
 
-const ROUTES = { '': searchView, search: searchView, bulk: bulkView, prices: pricesView, tld: tldView };
+const ROUTES = { '': searchView, search: searchView, bulk: bulkView, words: wordsView, prices: pricesView, tld: tldView };
 
 function route(keep = false) {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');

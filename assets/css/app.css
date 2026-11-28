@@ -786,6 +786,88 @@ textarea::placeholder,
   cursor: pointer;
 }
 
+/* Words */
+
+.words-card {
+  display: grid;
+  gap: 12px;
+}
+
+.words-card .bulk-row {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.chip small {
+  margin-left: 6px;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip.on small {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.f-choices.range {
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.source {
+  margin: 0;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
+.pop {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  vertical-align: 2px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.p-popular {
+  color: #ff9aa8;
+  background: rgba(255, 90, 112, 0.14);
+}
+
+.p-common {
+  color: #f3c46b;
+  background: rgba(243, 196, 107, 0.1);
+}
+
+.p-rare {
+  color: var(--muted);
+  background: var(--surface-2);
+}
+
+.p-niche {
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.results-grid tr.group td {
+  padding: 16px 16px 8px;
+  color: #ff8b9b;
+  background: rgba(255, 255, 255, 0.012);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.results-grid tr.group:hover {
+  background: rgba(255, 255, 255, 0.012);
+}
+
 /* Results */
 
 #results {
@@ -1529,6 +1611,15 @@ th.sortable.on[data-dir='desc'] i::after {
     width: auto;
   }
 
+  .results-grid tr.group {
+    display: block;
+  }
+
+  .results-grid tr.group td {
+    display: block;
+    padding: 14px 14px 6px;
+  }
+
   .results-grid tr.detail {
     display: block;
     border-bottom: 1px solid var(--line);
@@ -1540,16 +1631,32 @@ th.sortable.on[data-dir='desc'] i::after {
   }
 
   .top-inner {
-    gap: 10px;
+    flex-wrap: wrap;
+    height: auto;
+    gap: 0;
+    padding-top: 10px;
+  }
+
+  .controls {
+    margin-left: auto;
+  }
+
+  .nav {
+    order: 2;
+    flex-basis: 100%;
+    margin-top: 6px;
   }
 
   .nav a {
-    padding: 8px 6px;
+    flex: 1;
+    padding: 10px 4px 12px;
+    text-align: center;
   }
 
   .nav a[aria-current]::after {
-    left: 6px;
-    right: 6px;
+    left: 18%;
+    right: 18%;
+    bottom: 0;
   }
 }
 
