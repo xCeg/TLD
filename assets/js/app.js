@@ -99,6 +99,10 @@ function selectedTlds() {
   return data.filter({ ...f, maxUsd: f.max ? nicePrice(f.max).usd : Infinity });
 }
 
+const SHORT = { 'col.register': 'short.register', 'col.renew': 'short.renew', 'col.transfer': 'short.transfer' };
+const head = (key) =>
+  SHORT[key] ? `<span class="long">${esc(t(key))}</span><span class="short">${esc(t(SHORT[key]))}</span>` : esc(t(key));
+
 const buyUrl = (registrar, domain) => registrar.search.replace('{domain}', domain);
 const ianaUrl = (tld) => `https://www.iana.org/domains/root/db/${tld.split('.').pop()}.html`;
 
@@ -281,7 +285,7 @@ function bindOptions(root, onChange) {
 
 /* Results */
 
-const FREE = new Set(['available', 'premium', 'likely']);
+const FREE = new Set(['available', 'premium', 'likely', 'unverified']);
 
 function offerOf(row) {
   if (row.status === 'premium' && row.offer) {
@@ -433,6 +437,7 @@ class Results {
     const total = this.rows.length;
     const free = this.rows.filter((r) => r.status === 'available' || r.status === 'likely').length;
     const premium = this.rows.filter((r) => r.status === 'premium').length;
+    const unverified = this.rows.filter((r) => r.status === 'unverified').length;
     const confirming = this.running && this.rows.some((r) => !r.final && r.status !== 'checking');
     const pct = total ? Math.round((this.done / total) * 100) : 0;
 
@@ -444,6 +449,7 @@ class Results {
       esc(t('res.progress', { done: this.done.toLocaleString(), total: total.toLocaleString() })),
       `<strong>${esc(t('res.found', { n: free.toLocaleString() }))}</strong>`,
       premium ? `<span class="gold">${esc(t('res.premium', { n: premium.toLocaleString() }))}</span>` : '',
+      unverified ? `<span class="amber">${esc(t('res.unverified', { n: unverified.toLocaleString() }))}</span>` : '',
       confirming ? `<span class="muted">${esc(t('res.verifying'))}</span>` : '',
     ]
       .filter(Boolean)
@@ -468,12 +474,12 @@ class Results {
     const { register: reg, renew } = offerOf(r);
     const free = FREE.has(r.status);
     const taken = r.status === 'taken';
-    const canVerify = r.status === 'likely' && r.final && state.checker.canConfirm(r.domain);
+    const canVerify = r.status === 'unverified' && r.final && state.checker.canConfirm(r.domain);
 
     let action;
     if (taken) action = `<a class="btn ghost sm" href="https://${esc(r.domain)}" target="_blank" rel="noopener noreferrer">${esc(t('action.visit'))}</a>`;
     else if (['invalid', 'checking', 'reserved'].includes(r.status)) action = '';
-    else if (reg) action = `<a class="btn primary sm" href="${esc(buyUrl(reg.registrar, r.domain))}" target="_blank" rel="noopener">${esc(t('action.buy'))}</a>`;
+    else if (reg) action = `<a class="btn ${r.status === 'unverified' ? 'ghost' : 'primary'} sm" href="${esc(buyUrl(reg.registrar, r.domain))}" target="_blank" rel="noopener">${esc(t('action.buy'))}</a>`;
     else action = `<a class="btn ghost sm" href="${esc(ianaUrl(r.tld))}" target="_blank" rel="noopener">${esc(t('action.registry'))}</a>`;
 
     const open = this.open.has(r.domain) && info?.prices.length;
@@ -499,9 +505,9 @@ class Results {
         <a class="offer${p.registrar.id === cheapest ? ' best' : ''}" href="${esc(buyUrl(p.registrar, r.domain))}" target="_blank" rel="noopener">
           <span class="offer-name">${esc(p.registrar.name)}</span>
           <span class="offer-prices">
-            <span><small>${esc(t('col.register'))}</small>${money(p.register)}</span>
-            <span><small>${esc(t('col.renew'))}</small>${money(p.renew)}</span>
-            <span><small>${esc(t('col.transfer'))}</small>${money(p.transfer)}</span>
+            <span><small>${esc(t('short.register'))}</small>${money(p.register)}</span>
+            <span><small>${esc(t('short.renew'))}</small>${money(p.renew)}</span>
+            <span><small>${esc(t('short.transfer'))}</small>${money(p.transfer)}</span>
           </span>
         </a>`,
       )
@@ -579,6 +585,14 @@ function resultsIn(el, keep, filter) {
 
 /* Views */
 
+function revealOnPhone(el) {
+  if (window.innerWidth > 760) return;
+  requestAnimationFrame(() => {
+    const top = el.getBoundingClientRect().top + window.scrollY - 70;
+    if (top > window.scrollY + window.innerHeight * 0.5) window.scrollTo({ top, behavior: 'smooth' });
+  });
+}
+
 function searchView(_, params, keep) {
   const view = $('#view');
   const q = params.get('q') ?? '';
@@ -626,6 +640,7 @@ function searchView(_, params, keep) {
     if (!items.length) return;
     history.replaceState(null, '', `#/?q=${encodeURIComponent(raw)}`);
     runChecks(results, queriesFor(items));
+    revealOnPhone(results.root);
   };
 
   form.addEventListener('submit', (e) => {
@@ -720,7 +735,9 @@ function bulkView(_, __, keep) {
   });
   $('[data-run]', view).addEventListener('click', () => {
     const items = parseList(area.value);
-    if (items.length) runChecks(results, queriesFor(items));
+    if (!items.length) return;
+    runChecks(results, queriesFor(items));
+    revealOnPhone(results.root);
   });
   area.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('[data-run]', view).click();
@@ -760,7 +777,7 @@ function pricesView() {
     <div class="table-wrap">
       <table class="grid prices">
         <thead><tr>${cols
-          .map(([key, label, cls]) => `<th class="${cls} sortable" data-sort="${key}" tabindex="0">${esc(t(label))}<i></i></th>`)
+          .map(([key, label, cls]) => `<th class="${cls} sortable" data-sort="${key}" tabindex="0">${head(label)}<i></i></th>`)
           .join('')}</tr></thead>
         <tbody></tbody>
       </table>
@@ -862,9 +879,9 @@ function tldView(name, _, keep) {
         ? `<div class="table-wrap"><table class="grid offers-table">
             <thead><tr>
               <th>${esc(t('col.registrar'))}</th>
-              <th class="num">${esc(t('col.register'))}</th>
-              <th class="num">${esc(t('col.renew'))}</th>
-              <th class="num hide-sm">${esc(t('col.transfer'))}</th>
+              <th class="num">${head('col.register')}</th>
+              <th class="num">${head('col.renew')}</th>
+              <th class="num hide-sm">${head('col.transfer')}</th>
               <th class="num hide-sm">${esc(t('col.three'))}</th>
             </tr></thead>
             <tbody>${offers

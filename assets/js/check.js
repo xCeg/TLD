@@ -230,9 +230,8 @@ export class Checker {
       }
     }
 
-    const guess = { free: 'likely', servfail: 'taken' }[dns] ?? 'unknown';
+    const guess = { free: 'unverified', servfail: 'taken' }[dns] ?? 'unknown';
     if (!verify || !this.rdapFor.has(domain.split('.').pop())) return done(guess);
-    report(guess, null, false);
     const registry = await this.rdap(domain, signal, force);
     if (signal?.aborted) return;
     if (registry === 'registered') return done('taken');
