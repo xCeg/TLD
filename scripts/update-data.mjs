@@ -25,6 +25,13 @@ const REGISTRARS = [
     load: dynadot,
   },
   {
+    id: 'vercel',
+    name: 'Vercel',
+    site: 'https://vercel.com/domains',
+    search: 'https://vercel.com/domains/search?q={domain}',
+    load: vercel,
+  },
+  {
     id: 'ovh',
     name: 'OVHcloud',
     site: 'https://www.ovhcloud.com',
@@ -75,6 +82,36 @@ async function dynadot() {
     };
     out[at(row.name)] = [price('reg_price'), price('renew_price'), price('tr_price')];
   }
+  return { currency: 'USD', prices: out };
+}
+
+const VERCEL = 'https://api.vercel.com/v1/registrar';
+
+async function vercelTlds() {
+  return (await get(`${VERCEL}/tlds/supported`)).json();
+}
+
+async function vercel() {
+  const tlds = await vercelTlds();
+  const out = {};
+  let next = 0;
+  const worker = async () => {
+    while (next < tlds.length) {
+      const tld = tlds[next++];
+      for (let attempt = 0; attempt < 3 && !out[tld]; attempt++) {
+        try {
+          const p = await (await get(`${VERCEL}/tlds/${tld}/price`)).json();
+          const years = p.years || 1;
+          const per = (v) => (money(v) === null ? null : money(v) / years);
+          out[tld] = [per(p.purchasePrice), per(p.renewalPrice), per(p.transferPrice)];
+        } catch (e) {
+          if (/HTTP 4(0[0-4])/.test(e.message)) break;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
   return { currency: 'USD', prices: out };
 }
 
@@ -146,10 +183,11 @@ const round = (n) => (n === null ? null : Math.round(n * 100) / 100);
 
 async function main() {
   const old = await previous();
-  const [fx, root, rdap] = await Promise.all([
+  const [fx, root, rdap, checkable] = await Promise.all([
     rates().catch((e) => (old ? (console.warn(`rates: ${e.message}, keeping previous`), old.rates) : Promise.reject(e))),
     ianaTlds(),
     rdapServers(),
+    vercelTlds().catch((e) => (console.warn(`registrar check: ${e.message}, keeping previous`), old?.check ?? [])),
   ]);
 
   const columns = await Promise.all(
@@ -196,6 +234,7 @@ async function main() {
     updated: new Date().toISOString().slice(0, 10),
     rates: fx,
     registrars: REGISTRARS.map(({ id, name, site, search }) => ({ id, name, site, search })),
+    check: [...new Set(checkable.map(key).filter((t) => t && names.has(t)))].sort(),
     rdap: Object.fromEntries(Object.entries(servers).sort().map(([url, set]) => [url, [...set].sort()])),
   };
 
