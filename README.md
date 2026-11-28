@@ -9,7 +9,9 @@ browser: no backend, no account, no tracking.
 
 ## Features
 
-- **Search** a name across popular extensions, every extension under $5, all of them, or your own list.
+- **Search** a name across popular extensions, your own list, or a filtered selection: length
+  (two letters, three letters…), generic or country code, maximum price, how many (30 to all)
+  and order (most popular or cheapest first).
 - **Bulk check** a list of words or full domains. Paste it or import a `.txt` / `.csv` file, then
   filter, sort, copy the free names or export everything as CSV.
 - **Domain hacks** split each word on an extension it ends with:

@@ -7,7 +7,6 @@ const POPULAR = [
 
 const QUICK = ['com', 'net', 'org', 'io', 'ai', 'co', 'app', 'dev', 'me', 'xyz', 'gg', 'so', 'sh', 'to', 'tv', 'cc', 'fr', 'de', 'eu', 'uk', 'online', 'site', 'store', 'tech', 'studio', 'club', 'live', 'pro', 'fun', 'world'];
 
-export const CHEAP_LIMIT_USD = 5;
 
 function kindOf(name) {
   if (name.includes('.')) return 'second';
@@ -57,13 +56,15 @@ export async function loadData(url = 'data/tlds.json') {
   const top = [...tlds.values()].filter((t) => t.kind !== 'second');
   const cost = (t) => t.register?.price ?? Infinity;
   const ordered = [...priced].sort((a, b) => (a.rank - b.rank || 0) || (cost(a) - cost(b) || 0) || (a.name < b.name ? -1 : 1));
+  const byPrice = [...priced].sort((a, b) => (cost(a) - cost(b) || 0) || (a.name < b.name ? -1 : 1));
+  const checkable = new Set(raw.check || []);
 
   return {
     updated: raw.updated,
     rates: raw.rates,
     registrars,
     rdapFor,
-    checkable: new Set(raw.check || []),
+    checkable,
     tlds,
     priced,
     get(name) {
@@ -77,16 +78,26 @@ export async function loadData(url = 'data/tlds.json') {
       }
       return parts.slice(1).join('.');
     },
-    set(name, custom = [], cheapUsd = CHEAP_LIMIT_USD) {
-      if (name === 'custom') return [...new Set(custom)].filter((t) => tlds.has(t));
-      if (name === 'popular') return QUICK.filter((t) => tlds.has(t));
-      const cheap = name === 'cheap';
-      return ordered
-        .filter((t) => t.kind !== 'second' && (!cheap || (t.register && t.register.price <= cheapUsd)))
-        .map((t) => t.name);
+    popular() {
+      return QUICK.filter((t) => tlds.has(t));
+    },
+    custom(list) {
+      return [...new Set(list)].filter((t) => tlds.has(t));
+    },
+    filter({ length = 'any', kind = 'all', maxUsd = Infinity, count = 0, order = 'popular', exact = false }) {
+      const list = (order === 'cheap' ? byPrice : ordered).filter((t) => {
+        const n = t.name.length;
+        if (t.kind === 'second') return false;
+        if ((length === '2' || length === '3') && n !== Number(length)) return false;
+        if (length === '4' && (n < 4 || t.kind === 'idn')) return false;
+        if (kind !== 'all' && t.kind !== kind) return false;
+        if (maxUsd !== Infinity && !(t.register && t.register.price <= maxUsd)) return false;
+        return !exact || checkable.has(t.name);
+      });
+      return (count ? list.slice(0, count) : list).map((t) => t.name);
     },
     hackable: top
-      .filter((t) => t.prices.length || t.kind === 'country')
+      .filter((t) => t.prices.length)
       .map((t) => t.name)
       .sort((a, b) => b.length - a.length),
   };

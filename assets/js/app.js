@@ -1,4 +1,4 @@
-import { loadData, sortTlds, CHEAP_LIMIT_USD } from './data.js';
+import { loadData, sortTlds } from './data.js';
 import { Checker } from './check.js';
 import { parseList, buildQueries, normalizeDomain, normalizeWord } from './domains.js';
 import { t, setLang, lang } from './i18n.js';
@@ -43,12 +43,22 @@ function guessCurrency() {
   return 'USD';
 }
 
+const FILTER_DEFAULTS = { length: 'any', kind: 'all', max: 0, count: 50, order: 'popular', exact: false };
+const PRICE_STEPS = [5, 10, 20, 50];
+const COUNTS = [30, 50, 100, 250, 0];
+const savedSet = store.get('set', 'popular');
+
 const state = {
   data: null,
   checker: null,
   currency: store.get('currency', guessCurrency()),
   options: {
-    set: store.get('set', 'popular'),
+    set: savedSet === 'cheap' || savedSet === 'all' ? 'filters' : savedSet,
+    filter: {
+      ...FILTER_DEFAULTS,
+      ...(savedSet === 'cheap' ? { max: 5, count: 0 } : savedSet === 'all' ? { count: 0 } : {}),
+      ...store.get('filter', {}),
+    },
     custom: store.get('custom', 'com io ai dev'),
     hacks: store.get('hacks', true),
     verify: store.get('verify', true),
@@ -75,12 +85,18 @@ function money(usd) {
   return usd === null || usd === undefined ? '—' : moneyFormat.format(usd * state.data.rates[state.currency]);
 }
 
-function cheapLimit() {
+function nicePrice(step) {
   const rate = state.data.rates[state.currency];
-  const raw = CHEAP_LIMIT_USD * rate;
-  const step = 10 ** Math.floor(Math.log10(raw));
-  const local = Math.round(raw / step) * step;
-  return { local, usd: local / rate };
+  const local = step * 10 ** Math.round(Math.log10(rate));
+  return { usd: local / rate, label: moneyFormat.format(local).replace(/[.,]00(?!\d)/, '') };
+}
+
+function selectedTlds() {
+  const { data, options } = state;
+  if (options.set === 'custom') return data.custom(customTlds());
+  if (options.set !== 'filters') return data.popular();
+  const f = options.filter;
+  return data.filter({ ...f, maxUsd: f.max ? nicePrice(f.max).usd : Infinity });
 }
 
 const buyUrl = (registrar, domain) => registrar.search.replace('{domain}', domain);
@@ -97,7 +113,7 @@ function customTlds() {
 function queriesFor(items) {
   const { data, options } = state;
   return buildQueries(items, {
-    tlds: data.set(options.set, customTlds(), cheapLimit().usd),
+    tlds: selectedTlds(),
     hacks: options.hacks,
     hackTlds: data.hackable,
   });
@@ -127,11 +143,10 @@ function runChecks(results, queries) {
 /* Options */
 
 function optionsHtml() {
-  const { options, data } = state;
+  const { options } = state;
   const sets = [
     ['popular', t('set.popular')],
-    ['cheap', t('set.cheap', { price: moneyFormat.format(cheapLimit().local).replace(/[.,]00(?!\d)/, '') })],
-    ['all', t('set.all', { n: data.set('all').length })],
+    ['filters', t('set.filters')],
     ['custom', t('set.custom')],
   ];
   return `
@@ -146,12 +161,60 @@ function optionsHtml() {
           .join('')}
         <input class="custom${options.set === 'custom' ? '' : ' hidden'}" data-custom value="${esc(options.custom)}"
           placeholder="${esc(t('custom.placeholder'))}" spellcheck="false" autocomplete="off" aria-label="${esc(t('set.custom'))}">
+        <span class="opt-count" data-count></span>
       </div>
       <div class="opt-group">
         ${toggleHtml('hacks', t('hacks.label'), t('hacks.hint'))}
         ${toggleHtml('verify', t('verify.label'), t('verify.hint'))}
       </div>
+      <div class="filters${options.set === 'filters' ? '' : ' hidden'}" data-filters>${filtersHtml()}</div>
     </div>`;
+}
+
+function filtersHtml() {
+  const f = state.options.filter;
+  const row = (key, label, choices) => `
+    <div class="f-row">
+      <span class="f-label">${esc(label)}</span>
+      <div class="f-choices" role="radiogroup" aria-label="${esc(label)}">${choices
+        .map(
+          ([value, text]) =>
+            `<button type="button" class="chip sm${String(f[key]) === String(value) ? ' on' : ''}" data-f="${key}" data-v="${value}" role="radio" aria-checked="${String(f[key]) === String(value)}">${esc(text)}</button>`,
+        )
+        .join('')}</div>
+    </div>`;
+  return `
+    ${row('length', t('f.length'), [
+      ['any', t('f.any')],
+      ['2', t('f.letters', { n: 2 })],
+      ['3', t('f.letters', { n: 3 })],
+      ['4', t('f.long')],
+    ])}
+    ${row('kind', t('f.kind'), [
+      ['all', t('f.kind.all')],
+      ['generic', t('f.kind.generic')],
+      ['country', t('f.kind.country')],
+    ])}
+    ${row('max', t('f.max'), [[0, t('f.any')], ...PRICE_STEPS.map((p) => [p, nicePrice(p).label])])}
+    ${row('count', t('f.count'), COUNTS.map((c) => [c, c ? String(c) : t('f.all')]))}
+    ${row('order', t('f.order'), [
+      ['popular', t('f.order.popular')],
+      ['cheap', t('f.order.cheap')],
+    ])}
+    <label class="check f-exact"><input type="checkbox" data-fexact${f.exact ? ' checked' : ''}> ${esc(t('f.exact'))}</label>
+    <div class="f-preview" data-preview></div>`;
+}
+
+function refreshSelection(root) {
+  const list = selectedTlds();
+  $('[data-count]', root).textContent = t('set.count', { n: list.length.toLocaleString() });
+  const preview = $('[data-preview]', root);
+  if (state.options.set !== 'filters') return;
+  const shown = list.slice(0, 60);
+  preview.innerHTML = list.length
+    ? shown.map((x) => `<span>.${esc(state.data.get(x).unicode)}</span>`).join('') +
+      (list.length > shown.length ? `<span class="more">+${(list.length - shown.length).toLocaleString()}</span>` : '')
+    : `<span class="more">${esc(t('f.none'))}</span>`;
 }
 
 function toggleHtml(name, label, hint) {
@@ -165,9 +228,24 @@ function toggleHtml(name, label, hint) {
 
 function bindOptions(root, onChange) {
   let timer;
+  const changed = () => {
+    refreshSelection(root);
+    onChange();
+  };
   root.addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-set]');
+    const chip = e.target.closest('[data-set], [data-f]');
     if (!chip) return;
+    if (chip.dataset.f) {
+      const key = chip.dataset.f;
+      const value = ['max', 'count'].includes(key) ? Number(chip.dataset.v) : chip.dataset.v;
+      state.options.filter = { ...state.options.filter, [key]: value };
+      store.set('filter', state.options.filter);
+      for (const c of chip.parentElement.children) {
+        c.classList.toggle('on', c === chip);
+        c.setAttribute('aria-checked', c === chip);
+      }
+      return changed();
+    }
     state.options.set = chip.dataset.set;
     store.set('set', state.options.set);
     for (const c of root.querySelectorAll('[data-set]')) {
@@ -177,21 +255,28 @@ function bindOptions(root, onChange) {
     }
     const custom = $('[data-custom]', root);
     custom.classList.toggle('hidden', state.options.set !== 'custom');
+    $('[data-filters]', root).classList.toggle('hidden', state.options.set !== 'filters');
     if (state.options.set === 'custom') custom.focus();
-    onChange();
+    changed();
   });
   root.addEventListener('input', (e) => {
     if (e.target.matches('[data-custom]')) {
       state.options.custom = e.target.value;
       store.set('custom', state.options.custom);
+      refreshSelection(root);
       clearTimeout(timer);
       timer = setTimeout(onChange, 500);
+    } else if (e.target.matches('[data-fexact]')) {
+      state.options.filter = { ...state.options.filter, exact: e.target.checked };
+      store.set('filter', state.options.filter);
+      changed();
     } else if (e.target.matches('[data-opt]')) {
       state.options[e.target.dataset.opt] = e.target.checked;
       store.set(e.target.dataset.opt, e.target.checked);
       onChange();
     }
   });
+  refreshSelection(root);
 }
 
 /* Results */
