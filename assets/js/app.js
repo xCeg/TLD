@@ -48,6 +48,7 @@ const FILTER_DEFAULTS = { length: 'any', kind: 'all', max: 0, count: 50, order: 
 const PRICE_STEPS = [5, 10, 20, 50];
 const WORD_GOALS = [10, 25, 50, 100, 250];
 const WORD_BATCH = 200;
+const WORD_LIMIT = 5000;
 const WORD_DEFAULTS = { tlds: [], min: 4, max: 10, tiers: ['popular', 'common'], goal: 25 };
 const COUNTS = [30, 50, 100, 250, 0];
 const savedSet = store.get('set', 'popular');
@@ -154,8 +155,9 @@ async function runUntil(results, queries, goal) {
   results.start([], false);
   const running = new Set();
   let offset = 0;
-  while (!controller.signal.aborted && results.freeCount() < goal && (offset < queries.length || running.size)) {
-    if (offset < queries.length && running.size < 2) {
+  const limit = Math.min(queries.length, WORD_LIMIT);
+  while (!controller.signal.aborted && results.freeCount() < goal && (offset < limit || running.size)) {
+    if (offset < limit && running.size < 3) {
       const batch = queries.slice(offset, offset + WORD_BATCH);
       offset += batch.length;
       results.add(batch);
@@ -308,7 +310,7 @@ function bindOptions(root, onChange) {
 
 /* Results */
 
-const FREE = new Set(['available', 'premium', 'likely', 'unverified']);
+const FREE = new Set(['available', 'premium', 'unverified']);
 
 function offerOf(row) {
   if (row.status === 'premium' && row.offer) {
@@ -322,10 +324,10 @@ function offerOf(row) {
 }
 
 const FILTERS = ['all', 'free', 'premium', 'taken'];
-const WORD_RANK = { available: 0, likely: 1, premium: 2, unverified: 3, checking: 4, unknown: 5, reserved: 6, taken: 7 };
+const WORD_RANK = { available: 0, premium: 1, unverified: 2, checking: 3, unknown: 4, reserved: 5, taken: 6 };
 const IN_FILTER = {
   all: () => true,
-  free: (r) => r.status === 'available' || r.status === 'likely',
+  free: (r) => r.status === 'available',
   premium: (r) => r.status === 'premium',
   taken: (r) => r.status === 'taken' || r.status === 'reserved',
 };
@@ -539,7 +541,6 @@ class Results {
     const { register: reg, renew } = offerOf(r);
     const free = FREE.has(r.status);
     const taken = r.status === 'taken';
-    const canVerify = r.status === 'unverified' && r.final && state.checker.canConfirm(r.domain);
 
     let action;
     if (taken || ['invalid', 'checking', 'reserved'].includes(r.status)) action = '';
@@ -554,9 +555,7 @@ class Results {
         <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span>${
           this.words ? `<span class="pop p-${tierOf(r.score)}">${esc(t(`tier.${tierOf(r.score)}`))}</span>` : ''
         }</td>
-        <td class="c-status"><span class="pill s-${r.status}"${tip}>${esc(t(`status.${r.status}`))}</span>${
-          canVerify ? `<button type="button" class="link" data-verify="${esc(r.domain)}">${esc(t('action.verify'))}</button>` : ''
-        }</td>
+        <td class="c-status"><span class="pill s-${r.status}"${tip}>${esc(t(`status.${r.status}`))}</span></td>
         <td class="num c-price">${free && reg ? money(reg.price) : ''}</td>
         <td class="num hide-sm">${free && renew ? money(renew.price) : ''}</td>
         <td class="hide-sm c-reg">${free && reg ? esc(reg.registrar.name) : ''}</td>
@@ -600,15 +599,6 @@ class Results {
     if (el.closest('[data-stop]')) return stopRun();
     if (el.closest('[data-copy]')) return this.copy(el.closest('[data-copy]'));
     if (el.closest('[data-export]')) return this.export();
-    const verify = el.closest('[data-verify]');
-    if (verify) {
-      const domain = verify.dataset.verify;
-      verify.disabled = true;
-      this.update(domain, 'checking', null, false);
-      this.done--;
-      state.checker.check(domain, null, (...a) => this.update(domain, ...a), { verify: true, force: true });
-      return;
-    }
     if (el.closest('a, button, input, select')) return;
     const row = el.closest('tr.expandable');
     if (row) {
@@ -620,7 +610,7 @@ class Results {
 
   async copy(button) {
     const text = this.visible()
-      .filter((r) => r.status === 'available' || r.status === 'likely')
+      .filter(IN_FILTER.free)
       .map((r) => r.domain)
       .join('\n');
     try {
@@ -858,7 +848,12 @@ async function wordsView(_, __, keep) {
           ${chip('data-tld', '', !o.tlds.length, t('words.anyExt'))}
           ${dict.productive
             .slice(0, 16)
-            .map((p) => chip('data-tld', p.tld, o.tlds.includes(p.tld), `.${p.tld}`, `<small>${p.count.toLocaleString()}</small>`))
+            .map((p) =>
+              chip('data-tld', p.tld, o.tlds.includes(p.tld), `.${p.tld}`, `<small>${p.count.toLocaleString()}</small>`).replace(
+                'class="chip sm',
+                state.data.checkable.has(p.tld) ? 'class="chip sm' : `title="${esc(t('words.unsure'))}" class="chip sm unsure`,
+              ),
+            )
             .join('')}
         </div>
       </div>

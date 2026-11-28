@@ -8,7 +8,7 @@ const SEARCH_BATCH = 25;
 const SEARCH_CONCURRENCY = 8;
 const DNS_CONCURRENCY = 48;
 const RDAP_CONCURRENCY = 16;
-const RDAP_PER_HOST = 3;
+const RDAP_PER_HOST = 6;
 const RDAP_BUDGET = 80;
 const CACHE_MS = 10 * 60 * 1000;
 
@@ -105,10 +105,6 @@ export class Checker {
 
   canSearch(domain) {
     return this.checkable.has(domain.slice(domain.indexOf('.') + 1));
-  }
-
-  canConfirm(domain) {
-    return this.canSearch(domain) || this.rdapFor.has(domain.split('.').pop());
   }
 
   async search(domains, signal) {
@@ -238,13 +234,16 @@ export class Checker {
     if (signal?.aborted) return;
     if (dns === 'taken' || dns === 'invalid') return done(dns);
 
-    let unsure = false;
     if (searching) {
       const found = await offer;
       if (signal?.aborted) return;
       if (found?.rejected) return done('reserved');
-      if (found?.available) return done(found.premium ? 'premium' : 'available', found);
-      unsure = !found;
+      if (found?.available) {
+        const registry = await this.rdap(domain, signal);
+        if (signal?.aborted) return;
+        if (registry === 'registered') return done('taken');
+        return done(found.premium ? 'premium' : 'available', found);
+      }
       if (found) {
         const registry = await this.rdap(domain, signal, true);
         return done(registry === 'unregistered' || (!registry && dns !== 'servfail') ? 'reserved' : 'taken');
@@ -255,9 +254,7 @@ export class Checker {
     if (!verify || !this.rdapFor.has(domain.split('.').pop())) return done(guess);
     const registry = await this.rdap(domain, signal, force);
     if (signal?.aborted) return;
-    if (registry === 'registered') return done('taken');
-    if (registry === 'unregistered') return done(unsure ? 'unverified' : 'likely');
-    report(guess, null, true);
+    done(registry === 'registered' ? 'taken' : guess);
   }
 
   async run(domains, report, signal, options = {}) {

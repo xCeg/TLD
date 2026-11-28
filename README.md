@@ -32,10 +32,13 @@ browser: no backend, no account, no tracking.
    25 names per request. It tells apart names that can be bought (**Available**), names sold at
    a registry premium price (**Premium**, with that price) and names the registry keeps for
    itself (**Reserved**).
-3. **RDAP**. Extensions that registrar does not sell are checked with the registry's own RDAP
-   server, found through the [IANA bootstrap](https://data.iana.org/rdap/dns.json). An
-   unregistered name there shows as **Likely free**: it is not registered, but no registrar has
-   confirmed it is for sale.
+3. **RDAP**. Names the registrar calls free or premium are double-checked with the registry's
+   own RDAP server, found through the [IANA bootstrap](https://data.iana.org/rdap/dns.json):
+   if the registry has them, they are **Taken**.
+
+A name is only marked free when a registrar confirms it can be bought. On extensions that
+registrar does not sell (.de, .fr, .ng…) an unused name stays **Unconfirmed**: nothing that runs
+in a browser can tell whether it is reserved.
 
 Everything runs in parallel, so a search over 30 extensions answers in about two seconds.
 

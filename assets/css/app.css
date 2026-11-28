@@ -807,6 +807,14 @@ textarea::placeholder,
   font-variant-numeric: tabular-nums;
 }
 
+.chip.unsure {
+  border-style: dashed;
+}
+
+.chip.unsure:not(.on) {
+  color: var(--dim);
+}
+
 .chip.on small {
   color: rgba(255, 255, 255, 0.7);
 }
@@ -1167,12 +1175,6 @@ textarea::placeholder,
   color: var(--green);
   border-color: rgba(67, 217, 154, 0.3);
   background: rgba(67, 217, 154, 0.1);
-}
-
-.pill.s-likely {
-  color: #8fdfba;
-  border-style: dashed;
-  border-color: rgba(67, 217, 154, 0.35);
 }
 
 .pill.s-premium {
