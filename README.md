@@ -14,7 +14,7 @@ browser: no backend, no account, no tracking.
   and order (most popular or cheapest first).
 - **Bulk check** a list of words or full domains. Paste it or import a `.txt` / `.csv` file, then
   filter, sort, copy the free names or export everything as CSV.
-- **Domain hacks** split each word on an extension it ends with:
+- **Split words** also tries each word cut on an extension it ends with:
   `richest` → `riche.st`, `clubbing` → `clubbi.ng` and `clubb.ing`, `lovinrip` → `lovin.rip`.
 - **Prices** for 1,100+ extensions: cheapest register, renewal, transfer and three-year cost,
   compared across Porkbun, Dynadot, Vercel and OVHcloud, in 11 currencies.
@@ -74,7 +74,7 @@ assets/
   css/app.css
   js/app.js        views and routing
   js/check.js      DNS, registrar and RDAP checks
-  js/domains.js    list parsing and domain hacks
+  js/domains.js    list parsing and split words
   js/data.js       price data
   js/i18n.js       interface strings
 data/tlds.json     generated price data

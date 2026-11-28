@@ -43,7 +43,7 @@ function guessCurrency() {
   return 'USD';
 }
 
-const FILTER_DEFAULTS = { length: 'any', kind: 'all', max: 0, count: 50, order: 'popular', exact: false };
+const FILTER_DEFAULTS = { length: 'any', kind: 'all', max: 0, count: 50, order: 'popular' };
 const PRICE_STEPS = [5, 10, 20, 50];
 const COUNTS = [30, 50, 100, 250, 0];
 const savedSet = store.get('set', 'popular');
@@ -61,7 +61,6 @@ const state = {
     },
     custom: store.get('custom', 'com io ai dev'),
     hacks: store.get('hacks', true),
-    verify: store.get('verify', true),
   },
   bulk: store.get('bulk', ''),
   run: null,
@@ -96,7 +95,7 @@ function selectedTlds() {
   if (options.set === 'custom') return data.custom(customTlds());
   if (options.set !== 'filters') return data.popular();
   const f = options.filter;
-  return data.filter({ ...f, maxUsd: f.max ? nicePrice(f.max).usd : Infinity });
+  return data.filter({ ...f, exact: false, maxUsd: f.max ? nicePrice(f.max).usd : Infinity });
 }
 
 const SHORT = { 'col.register': 'short.register', 'col.renew': 'short.renew', 'col.transfer': 'short.transfer' };
@@ -135,9 +134,7 @@ function runChecks(results, queries) {
   const list = queries.slice(0, MAX_DOMAINS);
   results.start(list, queries.length > MAX_DOMAINS);
   state.checker
-    .run(list.map((q) => q.domain), (domain, ...rest) => results.update(domain, ...rest), controller.signal, {
-      verify: state.options.verify,
-    })
+    .run(list.map((q) => q.domain), (domain, ...rest) => results.update(domain, ...rest), controller.signal)
     .finally(() => {
       if (state.run === controller) state.run = null;
       results.finish();
@@ -168,8 +165,7 @@ function optionsHtml() {
         <span class="opt-count" data-count></span>
       </div>
       <div class="opt-group">
-        ${toggleHtml('hacks', t('hacks.label'), t('hacks.hint'))}
-        ${toggleHtml('verify', t('verify.label'), t('verify.hint'))}
+        ${toggleHtml('hacks', t('hacks.label'), t('hacks.hint'), 'riche.st')}
       </div>
       <div class="filters${options.set === 'filters' ? '' : ' hidden'}" data-filters>${filtersHtml()}</div>
     </div>`;
@@ -205,7 +201,6 @@ function filtersHtml() {
       ['popular', t('f.order.popular')],
       ['cheap', t('f.order.cheap')],
     ])}
-    <label class="check f-exact"><input type="checkbox" data-fexact${f.exact ? ' checked' : ''}> ${esc(t('f.exact'))}</label>
     <div class="f-preview" data-preview></div>`;
 }
 
@@ -221,12 +216,13 @@ function refreshSelection(root) {
     : `<span class="more">${esc(t('f.none'))}</span>`;
 }
 
-function toggleHtml(name, label, hint) {
+function toggleHtml(name, label, hint, example) {
   return `
     <label class="switch" title="${esc(hint)}">
       <input type="checkbox" data-opt="${name}"${state.options[name] ? ' checked' : ''}>
       <span class="track" aria-hidden="true"></span>
       <span>${esc(label)}</span>
+      <span class="switch-eg">${esc(example)}</span>
     </label>`;
 }
 
@@ -270,10 +266,6 @@ function bindOptions(root, onChange) {
       refreshSelection(root);
       clearTimeout(timer);
       timer = setTimeout(onChange, 500);
-    } else if (e.target.matches('[data-fexact]')) {
-      state.options.filter = { ...state.options.filter, exact: e.target.checked };
-      store.set('filter', state.options.filter);
-      changed();
     } else if (e.target.matches('[data-opt]')) {
       state.options[e.target.dataset.opt] = e.target.checked;
       store.set(e.target.dataset.opt, e.target.checked);
@@ -298,13 +290,22 @@ function offerOf(row) {
   return { register: row.info?.register ?? null, renew: row.info?.renew ?? null };
 }
 
+const FILTERS = ['all', 'free', 'premium', 'taken'];
+const IN_FILTER = {
+  all: () => true,
+  free: (r) => r.status === 'available' || r.status === 'likely',
+  premium: (r) => r.status === 'premium',
+  taken: (r) => r.status === 'taken' || r.status === 'reserved',
+};
+
 class Results {
-  constructor(root, filter = 'all') {
+  constructor(root, { filter = 'all', tools = false } = {}) {
     this.rows = [];
     this.byDomain = new Map();
     this.filter = filter;
-    this.sort = 'default';
-    this.priced = false;
+    this.tools = tools;
+    this.sort = null;
+    this.dir = 'asc';
     this.limit = PAGE;
     this.open = new Set();
     this.done = 0;
@@ -318,25 +319,22 @@ class Results {
     this.root = root;
     root.innerHTML = `
       <div class="results">
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div>
         <div class="res-bar">
-          <div class="res-progress">
-            <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div>
-            <p class="res-text" aria-live="polite"></p>
-          </div>
+          <p class="res-text" aria-live="polite"></p>
           <div class="res-tools">
-            <div class="seg" role="group">
-              ${['all', 'free', 'premium', 'taken']
-                .map((f) => `<button type="button" data-filter="${f}" class="${this.filter === f ? 'on' : ''}">${esc(t(`filter.${f}`))}</button>`)
-                .join('')}
+            <div class="seg tabs" role="group">
+              ${FILTERS.map(
+                (f) =>
+                  `<button type="button" data-filter="${f}" class="${this.filter === f ? 'on' : ''}">${esc(t(`filter.${f}`))}<b data-n="${f}">0</b></button>`,
+              ).join('')}
             </div>
-            <label class="check"><input type="checkbox" data-priced${this.priced ? ' checked' : ''}> ${esc(t('res.priced'))}</label>
-            <label class="select sm"><select data-sort aria-label="Sort">
-              ${['default', 'price', 'name', 'length']
-                .map((s) => `<option value="${s}"${this.sort === s ? ' selected' : ''}>${esc(t(`sort.${s}`))}</option>`)
-                .join('')}
-            </select></label>
-            <button type="button" class="btn ghost sm" data-copy>${esc(t('res.copy'))}</button>
-            <button type="button" class="btn ghost sm" data-export>${esc(t('res.export'))}</button>
+            ${
+              this.tools
+                ? `<button type="button" class="btn ghost sm" data-copy>${esc(t('res.copy'))}</button>
+                   <button type="button" class="btn ghost sm" data-export>${esc(t('res.export'))}</button>`
+                : ''
+            }
             <button type="button" class="btn ghost sm danger hidden" data-stop>${esc(t('res.stop'))}</button>
           </div>
         </div>
@@ -344,10 +342,10 @@ class Results {
         <div class="table-wrap">
           <table class="grid results-grid">
             <thead><tr>
-              <th>${esc(t('col.domain'))}</th>
+              <th class="sortable" data-sort="name" tabindex="0">${esc(t('col.domain'))}<i></i></th>
               <th>${esc(t('col.status'))}</th>
-              <th class="num">${esc(t('col.register'))}</th>
-              <th class="num hide-sm">${esc(t('col.renew'))}</th>
+              <th class="num sortable" data-sort="price" tabindex="0">${head('col.register')}<i></i></th>
+              <th class="num hide-sm">${head('col.renew')}</th>
               <th class="hide-sm">${esc(t('col.registrar'))}</th>
               <th></th>
             </tr></thead>
@@ -359,17 +357,25 @@ class Results {
       </div>`;
 
     root.addEventListener('click', (e) => this.click(e));
+    root.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('th[data-sort]')) {
+        e.preventDefault();
+        this.sortBy(e.target.dataset.sort);
+      }
+    });
     root.addEventListener('pointerdown', () => (this.pressing = true));
     root.addEventListener('pointerup', () => setTimeout(() => (this.pressing = false)));
     root.addEventListener('pointerleave', () => (this.pressing = false));
-    root.addEventListener('change', (e) => {
-      if (e.target.matches('[data-sort]')) this.sort = e.target.value;
-      if (e.target.matches('[data-priced]')) this.priced = e.target.checked;
-      this.limit = PAGE;
-      this.render();
-    });
     this.render();
     return this;
+  }
+
+  sortBy(key) {
+    if (this.sort !== key) [this.sort, this.dir] = [key, 'asc'];
+    else if (this.dir === 'asc') this.dir = 'desc';
+    else this.sort = null;
+    this.limit = PAGE;
+    this.render();
   }
 
   start(queries, capped) {
@@ -410,23 +416,18 @@ class Results {
   }
 
   matches(row) {
-    if (this.priced && !row.info?.register) return false;
-    if (this.filter === 'free') return row.status === 'available' || row.status === 'likely';
-    if (this.filter === 'premium') return row.status === 'premium';
-    if (this.filter === 'taken') return row.status === 'taken';
-    return true;
+    return IN_FILTER[this.filter](row);
   }
 
   visible() {
     const rows = this.rows.filter((r) => this.matches(r));
     const price = (r) => offerOf(r).register?.price ?? Infinity;
+    const sign = this.dir === 'desc' ? -1 : 1;
     const sorters = {
-      default: (a, b) => b.hack - a.hack || a.order - b.order,
-      price: (a, b) => price(a) - price(b) || a.order - b.order,
-      name: (a, b) => (a.domain < b.domain ? -1 : 1),
-      length: (a, b) => a.domain.length - b.domain.length || (a.domain < b.domain ? -1 : 1),
+      name: (a, b) => (a.domain < b.domain ? -sign : sign),
+      price: (a, b) => (price(a) - price(b) || 0) * sign || a.order - b.order,
     };
-    return rows.sort(sorters[this.sort]);
+    return rows.sort(sorters[this.sort] ?? ((a, b) => b.hack - a.hack || a.order - b.order));
   }
 
   render() {
@@ -435,10 +436,7 @@ class Results {
     if (!this.rows.length) return;
     if (this.pressing) return this.schedule();
     const total = this.rows.length;
-    const free = this.rows.filter((r) => r.status === 'available' || r.status === 'likely').length;
-    const premium = this.rows.filter((r) => r.status === 'premium').length;
     const unverified = this.rows.filter((r) => r.status === 'unverified').length;
-    const confirming = this.running && this.rows.some((r) => !r.final && r.status !== 'checking');
     const pct = total ? Math.round((this.done / total) * 100) : 0;
 
     const bar = $('.bar', root);
@@ -447,13 +445,15 @@ class Results {
     $('.bar span', root).style.width = `${pct}%`;
     $('.res-text', root).innerHTML = [
       esc(t('res.progress', { done: this.done.toLocaleString(), total: total.toLocaleString() })),
-      `<strong>${esc(t('res.found', { n: free.toLocaleString() }))}</strong>`,
-      premium ? `<span class="gold">${esc(t('res.premium', { n: premium.toLocaleString() }))}</span>` : '',
       unverified ? `<span class="amber">${esc(t('res.unverified', { n: unverified.toLocaleString() }))}</span>` : '',
-      confirming ? `<span class="muted">${esc(t('res.verifying'))}</span>` : '',
     ]
       .filter(Boolean)
       .join(' · ');
+    for (const f of FILTERS) $(`[data-n="${f}"]`, root).textContent = this.rows.filter(IN_FILTER[f]).length.toLocaleString();
+    for (const th of root.querySelectorAll('th[data-sort]')) {
+      th.classList.toggle('on', th.dataset.sort === this.sort);
+      th.dataset.dir = th.dataset.sort === this.sort ? this.dir : '';
+    }
     $('[data-stop]', root).classList.toggle('hidden', !this.running);
     $('[data-capped]', root).classList.toggle('hidden', !this.capped);
 
@@ -477,22 +477,22 @@ class Results {
     const canVerify = r.status === 'unverified' && r.final && state.checker.canConfirm(r.domain);
 
     let action;
-    if (taken) action = `<a class="btn ghost sm" href="https://${esc(r.domain)}" target="_blank" rel="noopener noreferrer">${esc(t('action.visit'))}</a>`;
-    else if (['invalid', 'checking', 'reserved'].includes(r.status)) action = '';
+    if (taken || ['invalid', 'checking', 'reserved'].includes(r.status)) action = '';
     else if (reg) action = `<a class="btn ${r.status === 'unverified' ? 'ghost' : 'primary'} sm" href="${esc(buyUrl(reg.registrar, r.domain))}" target="_blank" rel="noopener">${esc(t('action.buy'))}</a>`;
     else action = `<a class="btn ghost sm" href="${esc(ianaUrl(r.tld))}" target="_blank" rel="noopener">${esc(t('action.registry'))}</a>`;
 
-    const open = this.open.has(r.domain) && info?.prices.length;
+    const expandable = free && info?.prices.length;
+    const open = expandable && this.open.has(r.domain);
     const tip = r.status === 'checking' ? '' : ` title="${esc(t(`tip.${r.status}`))}"`;
     return `
-      <tr class="row s-${r.status}${open ? ' open' : ''}${info?.prices.length ? ' expandable' : ''}" data-domain="${esc(r.domain)}">
+      <tr class="row s-${r.status}${open ? ' open' : ''}${expandable ? ' expandable' : ''}" data-domain="${esc(r.domain)}">
         <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span></td>
         <td class="c-status"><span class="pill s-${r.status}"${tip}>${esc(t(`status.${r.status}`))}</span>${
           canVerify ? `<button type="button" class="link" data-verify="${esc(r.domain)}">${esc(t('action.verify'))}</button>` : ''
         }</td>
-        <td class="num c-price${free ? '' : ' dim'}">${reg ? money(reg.price) : '—'}</td>
-        <td class="num hide-sm${free ? '' : ' dim'}">${renew ? money(renew.price) : '—'}</td>
-        <td class="hide-sm c-reg">${reg ? esc(reg.registrar.name) : ''}</td>
+        <td class="num c-price">${free && reg ? money(reg.price) : ''}</td>
+        <td class="num hide-sm">${free && renew ? money(renew.price) : ''}</td>
+        <td class="hide-sm c-reg">${free && reg ? esc(reg.registrar.name) : ''}</td>
         <td class="c-act">${action}</td>
       </tr>${open ? this.detailHtml(r) : ''}`;
   }
@@ -524,6 +524,8 @@ class Results {
       this.limit = PAGE;
       return this.render();
     }
+    const th = el.closest('th[data-sort]');
+    if (th) return this.sortBy(th.dataset.sort);
     if (el.closest('[data-more]')) {
       this.limit += PAGE;
       return this.render();
@@ -577,9 +579,9 @@ class Results {
   }
 }
 
-function resultsIn(el, keep, filter) {
+function resultsIn(el, keep, options) {
   if (keep && state.results) return state.results.mount(el);
-  state.results = new Results(el, filter);
+  state.results = new Results(el, options);
   return state.results;
 }
 
@@ -693,7 +695,7 @@ function bulkView(_, __, keep) {
   const area = $('textarea', view);
   const drop = $('.drop', view);
   const count = $('.count', view);
-  const results = resultsIn($('#results', view), keep, 'free');
+  const results = resultsIn($('#results', view), keep, { filter: 'free', tools: true });
 
   const recount = () => {
     const items = parseList(area.value);
@@ -754,14 +756,13 @@ function priceCell(best) {
 function pricesView() {
   const view = $('#view');
   const { data } = state;
-  const kinds = ['all', 'generic', 'country', 'second', 'idn'];
+  const kinds = ['all', 'generic', 'country'];
   const cols = [
     ['name', 'col.tld', ''],
     ['register', 'col.register', 'num'],
     ['renew', 'col.renew', 'num'],
     ['transfer', 'col.transfer', 'num hide-sm'],
     ['three', 'col.three', 'num hide-sm'],
-    ['count', 'col.registrars', 'num hide-sm'],
   ];
   view.innerHTML = `
     <section class="page-head">
@@ -803,7 +804,6 @@ function pricesView() {
           ${priceCell(x.register)}${priceCell(x.renew)}
           ${priceCell(x.transfer).replace('<td class="num', '<td class="num hide-sm')}
           ${priceCell(x.three).replace('<td class="num', '<td class="num hide-sm')}
-          <td class="num hide-sm">${x.prices.length}</td>
         </tr>`,
       )
       .join('');
@@ -862,7 +862,6 @@ function tldView(name, _, keep) {
       <h1><span class="dot">.</span>${esc(info.unicode)}</h1>
       <div class="tags">
         <span class="tag">${esc(t(`tld.kind.${info.kind}`))}</span>
-        <span class="tag${info.rdap ? ' ok' : ''}">${esc(t(info.rdap ? 'tld.rdap.yes' : 'tld.rdap.no'))}</span>
         <a class="tag link-tag" href="${esc(ianaUrl(info.name))}" target="_blank" rel="noopener">${esc(t('tld.iana'))} ↗</a>
       </div>
     </section>
