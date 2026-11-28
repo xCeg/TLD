@@ -382,7 +382,7 @@ class Results {
     const tip = r.status === 'checking' ? '' : ` title="${esc(t(`tip.${r.status}`))}"`;
     return `
       <tr class="row s-${r.status}${open ? ' open' : ''}${info?.prices.length ? ' expandable' : ''}" data-domain="${esc(r.domain)}">
-        <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span>${r.hack ? `<span class="badge">${esc(t('badge.hack'))}</span>` : ''}</td>
+        <td class="c-domain"><span class="lbl">${esc(label)}</span><span class="ext${r.hack ? ' hack' : ''}">.${esc(ext)}</span></td>
         <td class="c-status"><span class="pill s-${r.status}"${tip}>${esc(t(`status.${r.status}`))}</span>${
           canVerify ? `<button type="button" class="link" data-verify="${esc(r.domain)}">${esc(t('action.verify'))}</button>` : ''
         }</td>
